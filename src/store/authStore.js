@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import api from '../api/client'
+import api, { deviceId } from '../api/client'
 
 function saveTokens(access, refresh) {
   if (access) localStorage.setItem('access_token', access)
@@ -76,6 +76,25 @@ export const useAuthStore = create(
         } catch (err) {
           set({ loading: false })
           return { success: false, error: err.response?.data?.detail || 'Could not sign you in. Please try again.' }
+        }
+      },
+
+      // The site opened from a bot button inside Telegram: Telegram's signed initData signs
+      // the student in. A plain fetch, so an old token in storage cannot get in the way.
+      telegramAppLogin: async (initData) => {
+        try {
+          const res = await fetch('/api/auth/telegram/webapp/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Device-Id': deviceId() },
+            body: JSON.stringify({ init_data: initData }),
+          })
+          if (!res.ok) return false
+          const data = await res.json()
+          saveTokens(data.access, data.refresh)
+          set({ user: data.user })
+          return true
+        } catch {
+          return false
         }
       },
 

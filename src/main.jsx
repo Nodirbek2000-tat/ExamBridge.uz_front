@@ -7,6 +7,7 @@ import { HelmetProvider } from 'react-helmet-async'
 import './index.css'
 import 'katex/dist/katex.min.css'
 import App from './App.jsx'
+import { signInFromTelegram } from './api/telegramApp'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,7 +31,8 @@ if (faviconEl) {
   faviconEl.setAttribute('type', 'image/png')
 }
 
-createRoot(document.getElementById('root')).render(
+// Opened from a bot button inside Telegram: sign in first, so the page opens signed in.
+signInFromTelegram().finally(() => createRoot(document.getElementById('root')).render(
   <StrictMode>
     <HelmetProvider>
       <GoogleOAuthProvider clientId={import.meta.env.VITE_GOOGLE_CLIENT_ID || ''}>
@@ -42,4 +44,4 @@ createRoot(document.getElementById('root')).render(
       </GoogleOAuthProvider>
     </HelmetProvider>
   </StrictMode>,
-)
+))
