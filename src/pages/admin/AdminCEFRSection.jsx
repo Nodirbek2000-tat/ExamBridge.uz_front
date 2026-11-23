@@ -1,6 +1,7 @@
 ﻿import { useState, useRef } from 'react'
 import PartFilter from './PartFilter'
 import DoneBadge from './DoneBadge'
+import PremiumToggle from './PremiumToggle'
 import { partOf } from './partOf'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -489,6 +490,8 @@ function MockGroupRow({ testId, testTitle, testIsPremium, parts, section, colors
             <Music2 size={13} /> {mockHasAudio ? "To'liq audio" : 'Bitta audio'}
           </button>
         )}
+        {/* Premium — butun mock test (barcha partlari) uchun */}
+        <PremiumToggle kind="test" id={testId} active={testIsPremium} queryKey={['admin-cefr-section']} />
         {/* To'liq mock testni bitta JSON qilib nusxalash */}
         <CopyJsonButton
           url={`/admin/export/cefr/test/${testId}/?kind=${section}`}
@@ -609,6 +612,8 @@ function StandaloneRow({ item, index, section, colors, onAudio, onDelete }) {
         </div>
       </div>
       <div className="flex items-center gap-1 flex-shrink-0">
+        <PremiumToggle kind={section === 'grammar' ? 'test' : section} id={item.id} active={item.is_premium}
+          queryKey={['admin-cefr-section']} />
         {/* Import formatidagi JSON nusxasi */}
         {(section === 'reading' || section === 'listening') && (
           <CopyJsonButton url={`/admin/export/cefr/${section}/${item.id}/`} />

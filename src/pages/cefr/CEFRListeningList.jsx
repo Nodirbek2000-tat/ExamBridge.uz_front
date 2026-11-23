@@ -3,8 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Search, HelpCircle, Loader2, Headphones, ChevronUp, ChevronDown, Layers } from 'lucide-react'
 import api from '../../api/client'
+import { useAuthStore } from '../../store/authStore'
 import KindChips from '../../components/exam/KindChips'
+import { LockMark, PlanBadge, PremiumButton } from '../../components/exam/PremiumMark'
 import { kindChips, countKinds, cefrKind } from '../../utils/examKinds'
+import { freeFirst, isLocked, premiumRefused } from '../../utils/premium'
 
 const LEVELS = ['ALL', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2']
 const KINDS = kindChips(6)
@@ -39,6 +42,7 @@ function LevelBadge({ level }) {
 
 export default function CEFRListeningList({ accentBtn = 'bg-sky-500 hover:bg-sky-600' } = {}) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
   const [search, setSearch] = useState('')
   const [level, setLevel] = useState('ALL')
   const [kind, setKind] = useState('ALL')
@@ -58,8 +62,8 @@ export default function CEFRListeningList({ accentBtn = 'bg-sky-500 hover:bg-sky
       const matchKind = kind === 'ALL' || kindOf(s) === kind
       return matchSearch && matchLevel && matchKind
     })
-    // Full mocks first, then single parts
-    return [...filtered.filter(s => s.item_type === 'full_mock'), ...filtered.filter(s => s.item_type !== 'full_mock')]
+    // Free tests first (full mocks, then single parts), Premium after them
+    return freeFirst([...filtered.filter(s => s.item_type === 'full_mock'), ...filtered.filter(s => s.item_type !== 'full_mock')])
   }, [data, search, level, kind])
   const mockCount = items.filter(s => kindOf(s) === 'FULL').length
 
@@ -75,7 +79,8 @@ export default function CEFRListeningList({ accentBtn = 'bg-sky-500 hover:bg-sky
       const res = await api.post(`/cefr/listening/${section.id}/start/`)
       navigate(`/exam/cefr/listening/${res.data.attempt_id}?section=${section.id}&title=${encodeURIComponent(section.title)}`)
     } catch (e) {
-      alert('Could not start: ' + (e.response?.data?.detail || e.message))
+      if (premiumRefused(e)) navigate('/app/subscription')
+      else alert('Could not start: ' + (e.response?.data?.detail || e.message))
     } finally {
       setStarting(null)
     }
@@ -118,7 +123,8 @@ export default function CEFRListeningList({ accentBtn = 'bg-sky-500 hover:bg-sky
                   section.total_attempts ??
                   section.last_attempt?.count ??
                   0
-                const isCompleted = Boolean(
+                const locked = isLocked(section, user)
+                const isCompleted = !locked && Boolean(
                   Number(attemptsCount) > 0 ||
                   section.last_attempt ||
                   section.is_completed ||
@@ -140,7 +146,9 @@ export default function CEFRListeningList({ accentBtn = 'bg-sky-500 hover:bg-sky
                     )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="font-bold text-gray-900">{section.title}</h4>
+                        {locked && <LockMark />}
+                        <h4 className={`font-bold ${locked ? 'text-gray-500' : 'text-gray-900'}`}>{section.title}</h4>
+                        <PlanBadge premium={section.is_premium} />
                         {section.is_mock && (
                           <span className="text-xs px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 font-semibold">Mock</span>
                         )}
@@ -159,18 +167,20 @@ export default function CEFRListeningList({ accentBtn = 'bg-sky-500 hover:bg-sky
                         <span className="inline-flex items-center gap-1">
                           <HelpCircle size={14} /> {section.question_count ?? '—'} questions
                         </span>
-                        <span className="text-gray-400">{attemptsCount} attempts</span>
+                        {!locked && <span className="text-gray-400">{attemptsCount} attempts</span>}
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleStart(section)}
-                      disabled={isStarting}
-                      className={`px-5 h-10 rounded-lg text-white text-sm font-bold transition disabled:opacity-60 shrink-0 btn-glass ${accentBtn}`}
-                    >
-                      {isStarting ? <Loader2 size={15} className="animate-spin mx-auto" /> : isCompleted ? 'Re-do test' : 'Start test'}
-                    </button>
+                    {locked ? <PremiumButton /> : (
+                      <button
+                        type="button"
+                        onClick={() => handleStart(section)}
+                        disabled={isStarting}
+                        className={`px-5 h-10 rounded-lg text-white text-sm font-bold transition disabled:opacity-60 shrink-0 btn-glass ${accentBtn}`}
+                      >
+                        {isStarting ? <Loader2 size={15} className="animate-spin mx-auto" /> : isCompleted ? 'Re-do test' : 'Start test'}
+                      </button>
+                    )}
                   </div>
                 )
               })}

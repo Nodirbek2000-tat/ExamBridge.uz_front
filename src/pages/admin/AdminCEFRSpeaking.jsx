@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertCircle, Check, ChevronDown, Copy, Crown, FileJson, FileText, ImagePlus, Loader2, Mic, Trash2, Upload, X } from 'lucide-react'
 import { OwnerOnly } from './AdminWriteContext'
+import PremiumToggle from './PremiumToggle'
 import api from '../../api/client'
 import { CEFR_EXAMPLES } from '../../data/importExamples'
 
@@ -92,7 +93,7 @@ function Row({ item, onDelete, onChanged }) {
         {item.ready
           ? <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">Tayyor</span>
           : <span className="rounded-lg bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">1.2 rasmlari kerak</span>}
-        {item.is_premium && <span className="flex items-center gap-1 rounded-lg bg-yellow-50 px-2 py-0.5 text-xs font-bold text-yellow-700"><Crown size={11} /> Premium</span>}
+        <PremiumToggle kind="speaking" id={item.id} active={item.is_premium} queryKey={['admin-cefr-speaking']} />
         <OwnerOnly><button type="button" onClick={() => onDelete(item)} title="O'chirish" className="rounded-lg p-2 text-gray-400 hover:bg-red-50 hover:text-red-600"><Trash2 size={15} /></button></OwnerOnly>
       </div>
       <AnimatePresence initial={false}>

@@ -2,8 +2,11 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Clock3, Crown, Layers, Loader2, Mic } from 'lucide-react'
+import { Clock3, Layers, Loader2, Mic } from 'lucide-react'
 import api from '../../api/client'
+import { useAuthStore } from '../../store/authStore'
+import { LockMark, PlanBadge, PremiumButton } from '../../components/exam/PremiumMark'
+import { freeFirst, isLocked, premiumRefused } from '../../utils/premium'
 import { cefrLevelLabel, cefrTheme } from '../../components/feedback/feedbackUtils'
 import { speakingLimit } from '../../utils/speakingLimit'
 import { SpeakingLimitDialog } from '../../components/exam/SpeakingLimitNotice'
@@ -18,6 +21,7 @@ const partsOf = (t) => t.parts || []
 
 export default function CEFRSpeakingTests({ accentBtn = 'bg-rose-500 hover:bg-rose-600' } = {}) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
   const [starting, setStarting] = useState(null)
   const [message, setMessage] = useState('')
   const [limitMsg, setLimitMsg] = useState(null)
@@ -27,7 +31,8 @@ export default function CEFRSpeakingTests({ accentBtn = 'bg-rose-500 hover:bg-ro
     queryKey: ['cefr-speaking-tests'],
     queryFn: () => api.get('/cefr/speaking/').then(r => r.data),
   })
-  const all = useMemo(() => [...data].sort((a, b) => b.parts.length - a.parts.length), [data])
+  // Free tests first, Premium after them
+  const all = useMemo(() => freeFirst([...data].sort((a, b) => b.parts.length - a.parts.length)), [data])
   const counts = useMemo(() => partCounts(all, PART_KEYS, partsOf, isFull), [all])
   const tests = all.filter(t => matchesPart(t, kind, partsOf, isFull))
   const full = tests.filter(isFull).length
@@ -41,7 +46,8 @@ export default function CEFRSpeakingTests({ accentBtn = 'bg-rose-500 hover:bg-ro
     } catch (e) {
       const limit = speakingLimit(e)
       if (limit) setLimitMsg(limit.message)          // daily speaking limit (shared with IELTS)
-      else setMessage(e.response?.status === 403 ? 'This test is for Premium members.' : 'The test could not be started. Try again.')
+      else if (premiumRefused(e)) navigate('/app/subscription')
+      else setMessage('The test could not be started. Try again.')
     } finally {
       setStarting(null)
     }
@@ -68,15 +74,17 @@ export default function CEFRSpeakingTests({ accentBtn = 'bg-rose-500 hover:bg-ro
           const last = t.last
           const done = last?.status === 'READY'
           const th = done ? cefrTheme(last.level) : null
+          const locked = isLocked(t, user)
           return (
             <div key={t.id} className="flex flex-col gap-4 rounded-xl border border-gray-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h4 className="font-bold text-gray-900">{t.title}</h4>
+                  {locked && <LockMark />}
+                  <h4 className={`font-bold ${locked ? 'text-gray-500' : 'text-gray-900'}`}>{t.title}</h4>
+                  <PlanBadge premium={t.is_premium} />
                   {isFull(t)
                     ? <span className="flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700"><Layers size={10} /> Full test</span>
                     : <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">{partLabel(partsOf(t))}</span>}
-                  {t.is_premium && <span className="flex items-center gap-1 rounded-full bg-yellow-50 px-2 py-0.5 text-xs font-semibold text-yellow-700"><Crown size={10} /> Premium</span>}
                 </div>
                 <p className="mt-1.5 text-sm text-gray-500">{t.parts.map(k => PART_LABEL[k]).join(' · ')}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-500">
@@ -95,10 +103,12 @@ export default function CEFRSpeakingTests({ accentBtn = 'bg-rose-500 hover:bg-ro
                   )}
                 </div>
               </div>
-              <button type="button" onClick={() => start(t)} disabled={starting === t.id}
-                className={`btn-glass h-10 shrink-0 rounded-lg px-5 text-sm font-bold text-white transition disabled:opacity-60 ${accentBtn}`}>
-                {starting === t.id ? <Loader2 size={15} className="mx-auto animate-spin" /> : done ? 'Re-do test' : 'Start test'}
-              </button>
+              {locked ? <PremiumButton /> : (
+                <button type="button" onClick={() => start(t)} disabled={starting === t.id}
+                  className={`btn-glass h-10 shrink-0 rounded-lg px-5 text-sm font-bold text-white transition disabled:opacity-60 ${accentBtn}`}>
+                  {starting === t.id ? <Loader2 size={15} className="mx-auto animate-spin" /> : done ? 'Re-do test' : 'Start test'}
+                </button>
+              )}
             </div>
           )
         })}

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Mic, Loader2, ChevronLeft, Clock, Layers, CheckCircle2, RotateCcw } from 'lucide-react'
 import api from '../../api/client'
+import { freeFirst } from '../../utils/premium'
 import { useAuthStore } from '../../store/authStore'
 import { speakingLimit } from '../../utils/speakingLimit'
 import { SpeakingLimitDialog } from '../../components/exam/SpeakingLimitNotice'
@@ -25,10 +26,11 @@ export default function CEFRSpeakingList({ embedded = false, accentBtn = 'bg-eme
     queryFn: () => api.get('/ielts/speaking/?source=CEFR').then(r => r.data),
   })
 
+  // Free tasks first, Premium after them
   const filtered = useMemo(() => {
-    if (filter === 'all') return data
-    if (filter === 'mock') return data.filter(t => t.test_type === 'MOCK')
-    return data.filter(t => t.part === Number(filter))
+    if (filter === 'all') return freeFirst(data)
+    if (filter === 'mock') return freeFirst(data.filter(t => t.test_type === 'MOCK'))
+    return freeFirst(data.filter(t => t.part === Number(filter)))
   }, [data, filter])
 
   const handleStart = async (task) => {

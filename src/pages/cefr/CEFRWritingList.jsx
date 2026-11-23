@@ -2,8 +2,11 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Clock3, Crown, Layers, Loader2, PenLine } from 'lucide-react'
+import { Clock3, Layers, Loader2, PenLine } from 'lucide-react'
 import api from '../../api/client'
+import { useAuthStore } from '../../store/authStore'
+import { LockMark, PlanBadge, PremiumButton } from '../../components/exam/PremiumMark'
+import { freeFirst, isLocked, premiumRefused } from '../../utils/premium'
 import { cefrLevelLabel, cefrTheme } from '../../components/feedback/feedbackUtils'
 import KindChips from '../../components/exam/KindChips'
 import { partChips, matchesPart, partCounts, partLabel } from '../../utils/examKinds'
@@ -18,6 +21,7 @@ const ORDER = { FULL: 0, PART1: 1, PART2: 2 }
 
 export default function CEFRWritingList({ accentBtn = 'bg-amber-500 hover:bg-amber-600' } = {}) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
   const [starting, setStarting] = useState(null)
   const [message, setMessage] = useState('')
   const [kind, setKind] = useState('ALL')
@@ -26,7 +30,8 @@ export default function CEFRWritingList({ accentBtn = 'bg-amber-500 hover:bg-amb
     queryKey: ['cefr-writing-list'],
     queryFn: () => api.get('/cefr/writing/').then(r => r.data),
   })
-  const all = useMemo(() => [...data].sort((a, b) => ORDER[a.kind] - ORDER[b.kind]), [data])
+  // Free tests first, Premium after them
+  const all = useMemo(() => freeFirst([...data].sort((a, b) => ORDER[a.kind] - ORDER[b.kind])), [data])
   const counts = useMemo(() => partCounts(all, PART_KEYS, partsOf, isFull), [all])
   const tests = all.filter(t => matchesPart(t, kind, partsOf, isFull))
   const full = tests.filter(isFull).length
@@ -39,7 +44,8 @@ export default function CEFRWritingList({ accentBtn = 'bg-amber-500 hover:bg-amb
       const r = await api.post(`/cefr/writing/${test.id}/start/`)
       navigate(`/exam/cefr/writing/${r.data.response_id}`)
     } catch (e) {
-      setMessage(e.response?.status === 403 ? 'This test is for Premium members.' : 'The test could not be started. Try again.')
+      if (premiumRefused(e)) navigate('/app/subscription')
+      else setMessage('The test could not be started. Try again.')
     } finally {
       setStarting(null)
     }
@@ -68,15 +74,17 @@ export default function CEFRWritingList({ accentBtn = 'bg-amber-500 hover:bg-amb
           const done = last?.status === 'READY'
           const th = done ? cefrTheme(last.level) : null
           const busy = starting === t.id
+          const locked = isLocked(t, user)
           return (
             <div key={t.id} className="relative flex flex-col gap-4 rounded-xl border border-gray-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h4 className="font-bold text-gray-900">{t.title}</h4>
+                  {locked && <LockMark />}
+                  <h4 className={`font-bold ${locked ? 'text-gray-500' : 'text-gray-900'}`}>{t.title}</h4>
+                  <PlanBadge premium={t.is_premium} />
                   <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${KIND_CLS[t.kind] || KIND_CLS.PART1}`}>
                     {isFull(t) ? <><Layers size={10} /> Full test</> : partLabel(partsOf(t))}
                   </span>
-                  {t.is_premium && <span className="flex items-center gap-1 rounded-full bg-yellow-50 px-2 py-0.5 text-xs font-semibold text-yellow-700"><Crown size={10} /> Premium</span>}
                 </div>
                 <p className="mt-1.5 text-sm text-gray-500">{t.tasks.map(k => TASK_LABEL[k]).join(' · ')}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-gray-500">
@@ -96,10 +104,12 @@ export default function CEFRWritingList({ accentBtn = 'bg-amber-500 hover:bg-amb
                   )}
                 </div>
               </div>
-              <button type="button" onClick={() => start(t)} disabled={busy}
-                className={`btn-glass h-10 shrink-0 rounded-lg px-5 text-sm font-bold text-white transition disabled:opacity-60 ${accentBtn}`}>
-                {busy ? <Loader2 size={15} className="mx-auto animate-spin" /> : last?.status === 'IN_PROGRESS' ? 'Continue' : last ? 'Re-do test' : 'Start test'}
-              </button>
+              {locked ? <PremiumButton /> : (
+                <button type="button" onClick={() => start(t)} disabled={busy}
+                  className={`btn-glass h-10 shrink-0 rounded-lg px-5 text-sm font-bold text-white transition disabled:opacity-60 ${accentBtn}`}>
+                  {busy ? <Loader2 size={15} className="mx-auto animate-spin" /> : last?.status === 'IN_PROGRESS' ? 'Continue' : last ? 'Re-do test' : 'Start test'}
+                </button>
+              )}
             </div>
           )
         })}

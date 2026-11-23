@@ -3,8 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Search, Clock3, HelpCircle, Loader2, BookOpen, ChevronUp, ChevronDown, Layers } from 'lucide-react'
 import api from '../../api/client'
+import { useAuthStore } from '../../store/authStore'
 import KindChips from '../../components/exam/KindChips'
+import { LockMark, PlanBadge, PremiumButton } from '../../components/exam/PremiumMark'
 import { kindChips, countKinds, cefrKind } from '../../utils/examKinds'
+import { freeFirst, isLocked, premiumRefused } from '../../utils/premium'
 
 const LEVELS = ['ALL', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2']
 const KINDS = kindChips(5)
@@ -39,6 +42,7 @@ function LevelBadge({ level }) {
 
 export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-600' } = {}) {
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
   const [search, setSearch] = useState('')
   const [level, setLevel] = useState('ALL')
   const [kind, setKind] = useState('ALL')
@@ -64,7 +68,11 @@ export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-6
     }
   }, [data, search, level, kind])
 
-  const allItems = [...fullMocks, ...passages].map((item) => ({ ...item, kind: kindOf(item) }))
+  // Free tests first, Premium after them
+  const allItems = freeFirst([...fullMocks, ...passages].map((item) => ({ ...item, kind: kindOf(item) })))
+  const refuse = (e) => (premiumRefused(e)
+    ? navigate('/app/subscription')
+    : alert('Could not start: ' + (e.response?.data?.detail || e.message)))
 
   const handleStartPassage = async (passage) => {
     setStarting(passage.id)
@@ -72,7 +80,7 @@ export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-6
       const res = await api.post(`/cefr/reading/${passage.id}/start/`)
       navigate(`/exam/cefr/reading/${res.data.attempt_id}?passage=${passage.id}&title=${encodeURIComponent(passage.title)}`)
     } catch (e) {
-      alert('Could not start: ' + (e.response?.data?.detail || e.message))
+      refuse(e)
     } finally {
       setStarting(null)
     }
@@ -87,7 +95,7 @@ export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-6
         `/exam/cefr/reading/${res.data.attempt_id}?parts=${partsParam}&title=${encodeURIComponent(mock.title)}`
       )
     } catch (e) {
-      alert('Could not start: ' + (e.response?.data?.detail || e.message))
+      refuse(e)
     } finally {
       setStarting(null)
     }
@@ -131,7 +139,8 @@ export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-6
               const startingKey = isFullMock ? `mock-${item.id}` : item.id
               const isStarting = starting === startingKey
               const attemptsCount = item.attempts_count ?? 0
-              const isCompleted = attemptsCount > 0
+              const locked = isLocked(item, user)
+              const isCompleted = !locked && attemptsCount > 0
 
               return (
                 <div
@@ -145,7 +154,9 @@ export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-6
                   )}
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h4 className="font-bold text-gray-900">{item.title}</h4>
+                      {locked && <LockMark />}
+                      <h4 className={`font-bold ${locked ? 'text-gray-500' : 'text-gray-900'}`}>{item.title}</h4>
+                      <PlanBadge premium={item.is_premium} />
                       {item.is_mock && (
                         <span className="text-xs px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 font-semibold">Mock</span>
                       )}
@@ -170,18 +181,20 @@ export default function CEFRReadingList({ accentBtn = 'bg-sky-500 hover:bg-sky-6
                       <span className="inline-flex items-center gap-1">
                         <HelpCircle size={14} /> {item.question_count ?? '—'} questions
                       </span>
-                      <span className="text-gray-400">{attemptsCount} attempts</span>
+                      {!locked && <span className="text-gray-400">{attemptsCount} attempts</span>}
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => isFullMock ? handleStartFullMock(item) : handleStartPassage(item)}
-                    disabled={isStarting}
-                    className={`px-5 h-10 rounded-lg text-white text-sm font-bold transition disabled:opacity-60 shrink-0 btn-glass ${accentBtn}`}
-                  >
-                    {isStarting ? <Loader2 size={15} className="animate-spin mx-auto" /> : isCompleted ? 'Re-do test' : 'Start test'}
-                  </button>
+                  {locked ? <PremiumButton /> : (
+                    <button
+                      type="button"
+                      onClick={() => isFullMock ? handleStartFullMock(item) : handleStartPassage(item)}
+                      disabled={isStarting}
+                      className={`px-5 h-10 rounded-lg text-white text-sm font-bold transition disabled:opacity-60 shrink-0 btn-glass ${accentBtn}`}
+                    >
+                      {isStarting ? <Loader2 size={15} className="animate-spin mx-auto" /> : isCompleted ? 'Re-do test' : 'Start test'}
+                    </button>
+                  )}
                 </div>
               )
             })}
