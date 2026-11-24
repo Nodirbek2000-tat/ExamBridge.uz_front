@@ -4,19 +4,31 @@
  *
  *   const toby = buildToby({ outfit: 'cap', who: 'toby' | 'lola' | 'bek' })
  *   scene.add(toby.root)                     // feet at y = 0, facing −z (away from a chase camera)
- *   toby.update(dt, { state, t, speed })     // run · jump · fall · roll · ride · stumble · land · cheer ·
- *                                            // crash · stand · idle   (t = seconds in the state)
+ *   toby.update(dt, { state, t, speed, vy, cheer, bank })
+ *        state  run · jump · fall · roll · stumble · land · cheer · crash · stand · idle
+ *        t      seconds in the state        speed  m/s (the stride and cadence)
+ *        vy     vertical speed, m/s (jump stretch, the tuck at the apex)
+ *        cheer  0..1: both paws up while the legs keep doing the state's motion (a word gate passed)
+ *        bank   radians, a lean into a lane change (±0.2 at most), on top of the root's yaw
+ *   toby.motion                              // read-only, for the camera and effects:
+ *        { steps, foot, lands, run, bob }    steps / lands count footfalls / touch-downs; foot −1 left · 1 right;
+ *                                            run 0..1 how much he is running; bob the hip bob (m)
  *   toby.setOutfit('doppi' | 'cap' | 'bow' | 'scarf' | 'glasses' | 'headphones' | 'crown' | '')
  *   toby.dispose()
+ * The root is the caller's: it may set root.position / root.rotation.y before update() (the springs read
+ * how the root moved).
  *
  * ≈ 1.1 m tall, chibi (the head is ~45% of the height). Parts are ModelBuilder meshes on pivots (no
  * skinning): one vertex-coloured material + one glossy eye material. Toby: ≈ 3.3k triangles, 13 draw
  * calls at most (with an outfit and the crash stars); Lola / Bek: 9.
  *
- * Animation (code only): run — legs ±35°, arms opposite, 2.2 Hz + 0.08 × speed, 4 cm bob, tail sway ·
- * jump — squash 0.9 / 1.1 on take-off, tucked at the apex · roll — a ball spinning 2π in 0.6 s, ears
- * flat · stumble — a 0.3 s wobble · ride — one paw up on the string, legs swinging · land — squash 0.85
- * for 0.12 s · cheer — both paws up, ears perked · crash — falls back, stars circle his head.
+ * Animation (code only, no allocation per frame): run — legs ±35–40° with the swinging foot lifted, arms
+ * opposite, hips twisting against the shoulders, 2.2 Hz + 0.08 × speed, a 6 cm bob with a squash on each
+ * footfall · jump — stretched by the vertical speed, tucked at the apex · land — a squash hit that is gone in
+ * 0.15 s · roll — a ball spinning 2π in 0.6 s (forward only), ears flat · stumble — a 0.3 s wobble, arms
+ * flung out, while the legs keep running (the world never stops for a bump) · cheer — both paws up, ears
+ * perked · crash — falls back, stars circle his head. Ears and tail are springs that lag behind the body's
+ * motion.
  */
 import { CapsuleGeometry, Group, Mesh, MeshPhysicalMaterial, MeshStandardMaterial } from 'three'
 import { ModelBuilder } from './primitives'
@@ -38,8 +50,22 @@ const PEOPLE = {
 export const RUNNERS = ['toby', 'lola', 'bek']
 const OUTFITS = ['cap', 'bow', 'scarf', 'glasses', 'headphones', 'crown', 'doppi']
 const TAU = Math.PI * 2
+const HALF_PI = Math.PI / 2
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v)
 const damp = (cur, goal, k, dt) => cur + (goal - cur) * (1 - Math.exp(-k * dt))
+const LAND_HIT = 0.15             // s: the touch-down squash recovers over this
+const SPRING_STEP = 1 / 90        // s: spring substeps (stable for the stiffest spring below)
+
+/* a damped spring { x, v } pulled toward `goal` (w: rad/s, z: damping ratio) — semi-implicit Euler, substepped */
+function spring(sp, goal, w, z, dt) {
+  const n = Math.max(1, Math.ceil(dt / SPRING_STEP))
+  const h = dt / n
+  for (let i = 0; i < n; i++) {
+    sp.v += (-w * w * (sp.x - goal) - 2 * z * w * sp.v) * h
+    sp.x += sp.v * h
+  }
+  if (!(Math.abs(sp.x) < 2)) { sp.x = clamp(sp.x || 0, -2, 2); sp.v = 0 }     // (NaN / runaway guard)
+}
 
 function capsule(m, r, len, o) {
   m.add(new CapsuleGeometry(r, len, 3, 8), o)
@@ -304,43 +330,89 @@ export function buildToby({ outfit = '', castShadow = true, who = 'toby' } = {})
 
   let phase = 0
   let time = 0
-  const pose = { lean: 0, legL: 0, legR: 0, armLx: 0, armRx: 0, armLz: 0.15, armRz: -0.15, bob: 0, sx: 1, sy: 1, spin: 0, yaw: 0, tilt: 0, roll: 0, ear: 0 }
+  let prevState = ''
+  let hit = 0                   // the touch-down squash: 1 at the landing, 0 LAND_HIT s later
+  let fromJump = false          // in the air after a jump (tucks at the apex) rather than off a roof
+  let fallV = 0                 // the fastest fall in this time in the air (m/s, ≥ 0): how hard the landing is
+  let lastX = 0
+  let lastY = 0
+  let moved = false             // lastX / lastY hold an earlier frame
+  const pose = {
+    lean: 0, legL: 0, legR: 0, liftL: 0, liftR: 0, armLx: 0, armRx: 0, armLz: 0.15, armRz: -0.15, bob: 0, sx: 1, sy: 1,
+    spin: 0, yaw: 0, tilt: 0, roll: 0, bank: 0, twist: 0, ear: 0,
+  }
+  // springs (offsets on top of the pose): ears swept by the vertical / sideways motion, the tail trailing it
+  const earX = { x: 0, v: 0 }
+  const earZ = { x: 0, v: 0 }
+  const tailX = { x: 0, v: 0 }
+  const tailY = { x: 0, v: 0 }
+  const motion = { steps: 0, foot: 1, lands: 0, run: 0, bob: 0 }
 
-  function update(dt, { state = 'idle', t = 0, speed = 0 } = {}) {
+  function update(dt, { state = 'idle', t = 0, speed = 0, vy = 0, cheer = 0, bank = 0 } = {}) {
     time += dt
-    const run = state === 'run'
-    phase += dt * TAU * (2.2 + 0.08 * speed) * (run ? 1 : 0.35)
+    const P = pose
+    if (state !== prevState) {
+      // a roll ends near −2π, the same pose as 0: take the nearest turn, never unwind it backwards
+      if (prevState === 'roll') P.spin -= TAU * Math.round(P.spin / TAU)
+      // (a touch-down out of any other state reports no fall speed: a full hit)
+      if (state === 'land' && prevState) { hit = prevState === 'fall' || prevState === 'jump' ? clamp(fallV / 8, 0.35, 1) : 1; motion.lands++ }
+      if (state === 'jump') fromJump = true
+      else if (state !== 'fall') fromJump = false
+      prevState = state
+    }
+    if (state === 'jump' || state === 'fall') fallV = Math.max(fallV, -vy)
+    else fallV = 0
+    const runLike = state === 'run' || state === 'land' || state === 'stumble'
+    const before = phase
+    phase += dt * TAU * (2.2 + 0.08 * speed) * (runLike ? 1 : 0.35)
     const s = Math.sin(phase)
+    const c = Math.cos(phase)
+    // a footfall each time the legs reach full stride (s = ±1)
+    if (runLike && Math.floor((phase - HALF_PI) / Math.PI) !== Math.floor((before - HALF_PI) / Math.PI)) {
+      motion.steps++
+      motion.foot = s > 0 ? -1 : 1                 // s → +1: the left leg is the one in front
+    }
     // goals for this state
-    let lean = 0, legL = 0, legR = 0, armLx = 0, armRx = 0, armLz = 0.18, armRz = -0.18, bob = 0, sx = 1, sy = 1
-    let spinX = 0, yaw = 0, tilt = 0, roll = 0, ear = 0, k = 14
-    if (state === 'run') {
-      legL = s * 0.61; legR = -s * 0.61
-      armLx = -s * 0.7; armRx = s * 0.7
-      bob = Math.abs(Math.cos(phase)) * 0.04
-      lean = 0.12
+    let lean = 0, legL = 0, legR = 0, liftL = 0, liftR = 0, armLx = 0, armRx = 0, armLz = 0.18, armRz = -0.18, bob = 0
+    let sx = 1, sy = 1, spinX = 0, yaw = 0, tilt = 0, roll = 0, twist = 0, ear = 0, k = 14
+    let squash = 0                                 // set directly, no smoothing: > 0 squashes, < 0 stretches
+    if (runLike) {
+      const fast = clamp((speed - 8) / 10)
+      const amp = 0.6 + fast * 0.1                 // a longer stride at speed
+      legL = s * amp; legR = -s * amp
+      liftL = Math.max(0, c) * 0.075; liftR = Math.max(0, -c) * 0.075     // the swinging foot comes up
+      armLx = -s * 0.78; armRx = s * 0.78
+      twist = -s * 0.15                            // the hips turn with the front leg, the shoulders against them
+      roll = s * 0.035                             // the weight over the standing foot
+      bob = Math.abs(c) * 0.06
+      squash = (1 - Math.abs(c)) ** 2 * 0.07       // on each footfall
+      lean = 0.12 + fast * 0.06
       ear = 0.12
-    } else if (state === 'jump') {
-      // squash on take-off, stretch on the way up, tucked at the apex
-      if (t < 0.09) { sy = 0.9; sx = 1.06 } else if (t < 0.22) { sy = 1.1; sx = 0.95 } else { sy = 1; sx = 1 }
-      const tuck = clamp((t - 0.18) / 0.14)
-      legL = 0.55 + tuck * 0.65; legR = 0.35 + tuck * 0.75; armLz = 1.1; armRz = -1.1; armLx = -0.4; armRx = -0.4; lean = 0.05
-      ear = -0.15
+      k = 32                                       // (a 3 Hz cycle: slower smoothing would eat half the swing)
+      if (state === 'stumble') {
+        // a bump: a wobble and the arms flung out on top of the running legs
+        const w = 1 - clamp(t / 0.3)
+        roll += Math.sin(t * 34) * 0.28 * w
+        armLz = 0.18 + 1.2 * w; armRz = -0.18 - 0.42 * w
+        ear = 0.12 + 0.38 * w
+      }
+    } else if (state === 'jump' || (state === 'fall' && fromJump)) {
+      // stretched by the speed up or down, round and tucked at the apex
+      const tuck = clamp(1 - Math.abs(vy) / 5)
+      legL = 0.5 + tuck * 0.7; legR = 0.3 + tuck * 0.8; liftL = tuck * 0.05; liftR = tuck * 0.05
+      armLz = 1.1 - tuck * 0.25; armRz = -1.1 + tuck * 0.25; armLx = -0.4; armRx = -0.4
+      lean = state === 'jump' ? 0.05 : 0
+      ear = state === 'jump' ? -0.15 : -0.25
+      squash = -clamp(Math.abs(vy) / 9) * 0.14
+      k = 18
     } else if (state === 'fall') {
+      // off a roof: arms out for balance
       legL = 0.35; legR = 0.2; armLz = 1.3; armRz = -1.3; lean = -0.05; ear = -0.25
+      squash = -clamp(Math.abs(vy) / 9) * 0.1
     } else if (state === 'roll') {
       spinX = -TAU * clamp(t / 0.6); k = 60
       legL = 1.6; legR = 1.6; armLx = 1.2; armRx = 1.2; sx = 0.9; sy = 0.8
       ear = 1.15
-    } else if (state === 'land') {
-      sy = 0.85; sx = 1.08; legL = 0.2; legR = 0.2; ear = 0.3
-    } else if (state === 'stumble') {
-      roll = Math.sin(t * 34) * 0.28 * (1 - clamp(t / 0.3)); armLz = 1.4; armRz = -0.6; legL = 0.4; ear = 0.5
-    } else if (state === 'ride') {
-      armRz = -2.75; armRx = 0.15; armLz = 0.5
-      legL = Math.sin(time * 2.1) * 0.35 + 0.2; legR = -Math.sin(time * 2.1) * 0.35 + 0.2
-      roll = Math.sin(time * 1.3) * 0.06; yaw = Math.sin(time * 0.7) * 0.15
-      ear = Math.sin(time * 2.6) * 0.12
     } else if (state === 'cheer') {
       armLz = 2.55 + Math.sin(time * 14) * 0.2; armRz = -2.55 - Math.sin(time * 14) * 0.2
       bob = Math.abs(Math.sin(time * 9)) * 0.08; legL = 0.2; legR = 0.2
@@ -359,35 +431,82 @@ export function buildToby({ outfit = '', castShadow = true, who = 'toby' } = {})
       armLz = 0.2; armRz = -0.2
       ear = (time % 5.3) < 0.18 ? 0.35 : 0
     }
-    const P = pose
+    // a word gate passed: both paws up and waving, whatever the legs are doing
+    const ck = clamp(cheer)
+    if (ck > 0) {
+      const w = Math.sin(time * 14) * 0.2
+      armLz += (2.55 + w - armLz) * ck; armRz += (-2.55 - w - armRz) * ck
+      armLx *= 1 - ck; armRx *= 1 - ck
+      ear += (-0.25 - ear) * ck
+    }
+    hit = Math.max(0, hit - dt / LAND_HIT)
+    const d = squash + hit * 0.18
+
     P.lean = damp(P.lean, lean, k, dt)
     P.legL = damp(P.legL, legL, k, dt); P.legR = damp(P.legR, legR, k, dt)
+    P.liftL = damp(P.liftL, liftL, k, dt); P.liftR = damp(P.liftR, liftR, k, dt)
     P.armLx = damp(P.armLx, armLx, k, dt); P.armRx = damp(P.armRx, armRx, k, dt)
     P.armLz = damp(P.armLz, armLz, k, dt); P.armRz = damp(P.armRz, armRz, k, dt)
-    P.bob = damp(P.bob, bob, 20, dt)
+    P.twist = damp(P.twist, twist, k, dt)
+    P.bob = damp(P.bob, bob, runLike ? 60 : 20, dt)
     P.sx = damp(P.sx, sx, 22, dt); P.sy = damp(P.sy, sy, 22, dt)
     P.spin = state === 'roll' ? spinX : damp(P.spin, spinX, k, dt)
     P.yaw = damp(P.yaw, yaw, 6, dt); P.tilt = damp(P.tilt, tilt, 6, dt); P.roll = damp(P.roll, roll, 16, dt)
+    P.bank = damp(P.bank, clamp(bank, -0.2, 0.2), 14, dt)
     P.ear = damp(P.ear, ear, 18, dt)
 
-    spin.rotation.set(P.spin, 0, P.roll)
-    spin.position.y = 0.42 + P.bob
-    spin.scale.set(P.sx, P.sy, P.sx)
-    body.rotation.x = -P.lean
+    spin.rotation.set(P.spin, 0, P.roll + P.bank)
+    // the squash / stretch keeps the feet where they are (the pivot sits mid-body)
+    spin.position.y = 0.42 * (1 - P.sy * d) + P.bob
+    const wide = 1 + d * 0.5
+    spin.scale.set(P.sx * wide, P.sy * (1 - d), P.sx * wide)
+    body.rotation.set(-P.lean, P.twist, 0)
     legs[0].rotation.x = P.legL
     legs[1].rotation.x = P.legR
+    legs[0].position.y = P.liftL
+    legs[1].position.y = P.liftR
+    // the shoulders turn against the hips (the arm pivots swing round the spine)
+    const a = -1.8 * P.twist
+    const ca = Math.cos(a)
+    const sa = Math.sin(a)
+    arms[0].position.set(-0.2 * ca, 0.27, 0.2 * sa)
+    arms[1].position.set(0.2 * ca, 0.27, -0.2 * sa)
     arms[0].rotation.set(P.armLx, 0, P.armLz)
     arms[1].rotation.set(P.armRx, 0, P.armRz)
-    head.rotation.set(P.lean * 0.6 + (run ? Math.sin(phase * 2) * 0.03 : 0), P.yaw, P.tilt)
-    if (ears) ears.rotation.x = P.ear
-    const wag = run ? 0.35 : 0.22
+    // the head keeps looking ahead: it turns back against the hips and half against the lean to the side
+    head.rotation.set(P.lean * 0.6 + (runLike ? Math.sin(phase * 2) * 0.03 : 0), P.yaw - P.twist, P.tilt - (P.roll + P.bank) * 0.45)
+
+    // the springs follow how the root moved since the last frame (the caller places the root before update)
+    const wx = root.position.x
+    const wy = root.position.y + P.bob
+    let vxW = 0
+    let vyW = 0
+    if (moved && dt > 0) { vxW = (wx - lastX) / dt; vyW = (wy - lastY) / dt }
+    lastX = wx
+    lastY = wy
+    moved = true
+    if (dt > 0) {
+      if (ears) {
+        spring(earX, clamp(vyW * 0.035, -0.3, 0.4), 24, 0.22, dt)       // going up: swept back
+        spring(earZ, clamp(vxW * 0.02, -0.35, 0.35), 24, 0.22, dt)      // a lane change: left behind
+      }
+      if (tail.length) {
+        spring(tailX, clamp(vyW * 0.05, -0.5, 0.5), 13, 0.25, dt)       // going up: droops
+        spring(tailY, clamp(-vxW * 0.025, -0.6, 0.6), 13, 0.25, dt)     // a lane change: trails
+      }
+    }
+    if (ears) ears.rotation.set(P.ear + earX.x, 0, earZ.x)
+    const wag = runLike ? 0.3 : 0.22
     for (let i = 0; i < tail.length; i++) {
-      tail[i].rotation.x = -0.45 - i * 0.18
-      tail[i].rotation.y = Math.sin(time * (run ? 7 : 2.4) - i * 0.9) * wag
+      const w = 0.45 + i * 0.3                     // the tip swings furthest
+      tail[i].rotation.x = -0.45 - i * 0.18 + tailX.x * w
+      tail[i].rotation.y = Math.sin(time * (runLike ? 7 : 2.4) - i * 0.9) * wag + tailY.x * w
     }
     const dizzy = state === 'crash' && t > 0.25
     stars.visible = dizzy
     if (dizzy) stars.rotation.y = time * 4.2
+    motion.run = damp(motion.run, runLike ? 1 : 0, 10, dt)
+    motion.bob = P.bob
   }
 
   function dispose() {
@@ -398,5 +517,5 @@ export function buildToby({ outfit = '', castShadow = true, who = 'toby' } = {})
   }
 
   update(0, { state: 'idle' })
-  return { root, setOutfit, update, dispose, who, get outfit() { return outfitName } }
+  return { root, setOutfit, update, dispose, who, motion, get outfit() { return outfitName } }
 }

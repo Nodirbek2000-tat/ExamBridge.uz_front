@@ -1,14 +1,12 @@
 /*
- * TOBY RUN — words on screen: levels, topics (mirrors vocabulary.bank.TOPICS), Uzbek UI strings,
+ * TOBY RUN — words on screen: levels, the places' names, Uzbek UI strings,
  * and the bundled starter deck (≈ 130 A1–A2 items from the shared bank) used when the server deck
  * is short or the network is down. Local items carry k: 'local' and are never posted.
  */
 import { LEVEL_ORDER } from './engine/levels.js'
 
-export const SLUG = 'runner'
 export const ACCENT = '#A98BFF'
 export const TITLE = 'TOBY RUN'
-export const TAGLINE = 'Yugur, ayt va uch!'
 
 export const LEVEL_INFO = {
   A1: { title: 'Boshlang‘ich', note: 'Rasmlar va oson so‘zlar', color: '#D94A5A' },
@@ -19,20 +17,20 @@ export const LEVEL_INFO = {
 }
 export const LEVELS_LIST = LEVEL_ORDER.map(id => ({ id, ...LEVEL_INFO[id] }))
 
-/* slug → Uzbek title (the server's registry; an unknown topic is "Boshqa") */
-export const TOPICS = {
-  all: 'Hammasi', metro: 'Metro', bozor: 'Bozor', park: 'Xiyobon', home: 'Uy', food: 'Ovqat', school: 'Maktab',
-  city: 'Shahar', travel: 'Sayohat', health: 'Salomatlik', feelings: 'His-tuyg‘u', work: 'Ish', nature: 'Tabiat',
-  general: 'Umumiy',
-}
-export const topicTitle = (slug) => TOPICS[slug] || 'Boshqa'
-
 export const BIOME_TITLES = { metro: 'Metro', bozor: 'Bozor', xiyobon: 'Chinor xiyoboni', shahar: 'Kechki shahar' }
+
+/* the play screen's words (the Shovqin chip, the word-gate card) */
+export const PLAY_TEXT = {
+  shovqin: 'Shovqin quvyapti!',
+  shovqinSay: 'Darvozada so‘zni ayting!',
+  listenPick: 'So‘zni tinglang — o‘sha eshikka yuguring',
+  listenMode: 'Tinglash rejimi',
+}
 
 export const TOAST_TEXT = {
   magnet: 'Magnit! Uchta to‘g‘ri javob ketma-ket',
-  varrak: 'Varrak! Baland uchamiz',
   gilam: 'Uchar gilam sizni saqlab qoldi',
+  faster: 'Tezroq!',
   'mic-tip': 'Mikrofonga yaqinroq va balandroq gapiring',
   listen: {
     mic: 'Mikrofon ishlamadi — Tinglash rejimiga o‘tdik',
@@ -42,33 +40,6 @@ export const TOAST_TEXT = {
     server: 'Bu qurilmada ovozni tanib bo‘lmaydi — Tinglash rejimi',
   },
 }
-
-export const VERDICT_TEXT = { ok: 'Zo‘r!', close: 'Yaxshi!', miss: 'Yana bir bor', skip: 'Eshitilmadi' }
-
-/* ── the shop (§B7): cosmetics and power-up upgrades only, nothing that buys survival ── */
-
-export const OUTFITS = [
-  { id: 'cap', title: 'Kepka', price: 400 },
-  { id: 'bow', title: 'Bantik', price: 400 },
-  { id: 'scarf', title: 'Sharf', price: 600 },
-  { id: 'glasses', title: 'Ko‘zoynak', price: 800 },
-  { id: 'headphones', title: 'Quloqchin', price: 1000 },
-  { id: 'doppi', title: 'Do‘ppi', price: 1200 },
-  { id: 'crown', title: 'Toj', price: 3000 },
-]
-export const CARPET_PRICES = { 'carpet-klassik': 0, 'carpet-ikat': 800, 'carpet-suzani': 1500, 'carpet-girih': 2500, 'carpet-tungi': 3500, 'carpet-oltin': 5000 }
-export const UPGRADE_PRICES = [250, 500, 1000, 2000, 3500]
-export const UPGRADES = [
-  { id: 'magnet', title: 'Magnit', note: 'Tangalarni o‘ziga tortadi', base: 6, step: 1.2 },
-  { id: 'x2', title: 'x2 tanga', note: 'Tangalar ikki baravar', base: 8, step: 1.6 },
-  { id: 'gilam', title: 'Uchar gilam', note: 'Bitta to‘qnashuvdan saqlaydi', base: 8, step: 1.2 },
-]
-export const RUNNER_LIST = [
-  { id: 'toby', title: 'Toby', note: 'Mushukcha', price: 0 },
-  { id: 'lola', title: 'Lola', note: 'O‘smir qiz', price: 4000 },
-  { id: 'bek', title: 'Bek', note: 'O‘smir bola', price: 4000 },
-]
-export const upgradeSeconds = (u, lvl) => Math.round((u.base + Math.min(5, lvl) * u.step) * 10) / 10
 
 /* ── the starter deck ─────────────────────────────────────────────────── */
 

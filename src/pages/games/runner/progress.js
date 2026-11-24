@@ -12,8 +12,8 @@
  * The leaderboard score is computed on the server, so editing this wallet gains nothing that matters.
  */
 import api from '../../../api/client'
-import { earn, merge, normalize, spend } from './wallet.js'
-import { applyFixes, applyRun, rollMissions, tashkentDay } from './missions.js'
+import { earn, merge, normalize } from './wallet.js'
+import { applyRun, rollMissions, tashkentDay } from './missions.js'
 
 export { DEFAULT_SETTINGS, emptyProgress, normalize, merge } from './wallet.js'
 
@@ -128,27 +128,5 @@ export function creditRun({ ref, level, coins = 0, score = 0, summary = null, se
     reward = r.reward
   }
   return { progress: commit(next), already: false, completed, reward }
-}
-
-/* a fix on the results screen (Tuzat): +coins and the "fix 3" mission */
-export function creditFix(coins, server = false) {
-  const dev = deviceId()
-  let p = earn(readLocal(), dev, coins)
-  const r = applyFixes(p.missions, 1, { day: tashkentDay(), server })
-  p = earn({ ...p, missions: r.missions }, dev, r.reward)
-  return { progress: commit(p), completed: r.completed, reward: r.reward }
-}
-
-/* extra coins */
-export function addCoins(n) {
-  if (!n) return readLocal()
-  return commit(earn(readLocal(), deviceId(), n))
-}
-
-/* the shop: → the new progress, or null when the coins are not enough */
-export function buy(price, patch) {
-  const p = spend(readLocal(), deviceId(), price)
-  if (!p) return null
-  return commit({ ...p, ...patch(p) })
 }
 

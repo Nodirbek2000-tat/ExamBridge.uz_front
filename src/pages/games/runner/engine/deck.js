@@ -2,14 +2,16 @@
  * TOBY RUN — the run's queue of things to say (RUNNER_PLAN §B4).
  *
  *   const deck = new Deck(items, { level, seed, starter })
- *   deck.nextBalloon(now) → an item instance for a So'z shari (words, fill phrases)
- *   deck.nextBekat()      → [line, line] for a Bekat (echo / answer phrases, or a picture question)
+ *   deck.nextBalloon(now, { words }) → an item instance for a word gate (words, fill phrases; words: true →
+ *                               words only, for a Listen gate's three doors)
+ *   deck.optionsFor(inst)       the word + two others of this deck, with their pictures (a Listen gate's doors)
  *   deck.result(inst, v, now)   in-run requeue: a passed `hear` comes back 60–90 s later as recall,
  *                               a miss / skip comes back once 40–80 s later
- *   deck.reviveItem(nth), deck.twister(), deck.peek(n)
+ *   deck.reviveItem(nth), deck.peek(n)
  *
  * The server's prompt type (pt) is kept unless the item cannot show it (no picture → uz → hear).
  * When the server deck runs short, the bundled starter deck tops it up (k: 'local', never posted).
+ * Phrases (echo / answer) are only used by the second revive now; twisters are not used.
  */
 import { seeded } from '../../../../games/three/random.js'
 import { ITEM_NAMES } from '../../tobys-day/world-items.js'
@@ -36,17 +38,14 @@ export class Deck {
     this.rng = seeded(seed ^ 0x5bd1e995)
     this.uid = 0
     const isBalloon = (it) => it.k === 'w' || it.k === 'local' ? it.kind === 'word' || it.kind === 'fill' : it.kind === 'fill'
+    const isPhrase = (it) => it.kind === 'echo' || it.kind === 'answer'
     this.balloons = items.filter(isBalloon)
-    this.bekat = items.filter(it => it.kind === 'echo' || it.kind === 'answer')
-    this.twisters = items.filter(it => it.kind === 'twister')
+    this.phrases = items.filter(isPhrase)
     this.starter = starter.filter(isBalloon)
-    this.starterBekat = starter.filter(it => it.kind === 'echo' || it.kind === 'answer')
+    this.starterPhrases = starter.filter(isPhrase)
     this.pool = items.filter(it => it.kind === 'word').concat(this.starter.filter(it => it.kind === 'word'))
     this.qi = 0
     this.si = 0
-    this.bi = 0
-    this.sbi = 0
-    this.ti = 0
     this.later = []          // [{ inst, at }] requeued in this run
     this.shown = new Map()   // key → times shown
     this.seen = []           // instances shown (revive picks from these)
@@ -106,7 +105,7 @@ export class Deck {
     return out
   }
 
-  /* choices with their pictures, for Listen mode (balloons in 3 lanes) */
+  /* choices with their pictures, for Listen mode (a gate's three doors, one per lane) */
   optionsFor(inst) {
     const texts = this.choicesFor(inst) || [inst.text]
     return texts.map(t => {
@@ -125,23 +124,26 @@ export class Deck {
     return inst
   }
 
-  nextBalloon(now) {
+  nextBalloon(now, { words = false } = {}) {
+    const ok = (it) => !words || it.kind === 'word'
     // 1) something requeued earlier in this run that is due now
     this.later.sort((a, b) => a.at - b.at)
-    if (this.later.length && this.later[0].at <= now) return this.mark(this.later.shift().inst)
+    const due = this.later.findIndex(l => l.at <= now && ok(l.inst))
+    if (due >= 0) return this.mark(this.later.splice(due, 1)[0].inst)
     // 2) the server deck in order
     while (this.qi < this.balloons.length) {
       const it = this.balloons[this.qi++]
-      if (this.count(it) < MAX_SHOWN) return this.mark(this.instance(it))
+      if (ok(it) && this.count(it) < MAX_SHOWN) return this.mark(this.instance(it))
     }
     // 3) the starter deck (small bank / offline)
     while (this.si < this.starter.length) {
       const it = this.starter[this.si++]
-      if (this.count(it) < MAX_SHOWN) return this.mark(this.instance(it))
+      if (ok(it) && this.count(it) < MAX_SHOWN) return this.mark(this.instance(it))
     }
     // 4) a requeued one early, then anything seen before, as recall
-    if (this.later.length) return this.mark(this.later.shift().inst)
-    const src = this.balloons.length ? this.balloons : this.starter
+    const early = this.later.findIndex(l => ok(l.inst))
+    if (early >= 0) return this.mark(this.later.splice(early, 1)[0].inst)
+    const src = (this.balloons.length ? this.balloons : this.starter).filter(ok)
     if (!src.length) return null
     const it = src[Math.floor(this.rng() * src.length)]
     return this.mark(this.instance(it, it.kind === 'word' ? (hasPicture(it) ? 'picture' : it.uz ? 'uz' : 'hear') : undefined))
@@ -181,37 +183,12 @@ export class Deck {
   /* the next unused phrase of these kinds: the server deck first, then the starter deck, then a repeat */
   nextPhrase(kinds, avoid = '') {
     const used = this.usedPhrases || (this.usedPhrases = new Set())
-    for (const list of [this.bekat, this.starterBekat]) {
+    for (const list of [this.phrases, this.starterPhrases]) {
       const it = list.find(p => kinds.includes(p.kind) && !used.has(itemKey(p)))
       if (it) { used.add(itemKey(it)); return it }
     }
-    const src = [...this.bekat, ...this.starterBekat].filter(p => kinds.includes(p.kind) && itemKey(p) !== avoid)
+    const src = [...this.phrases, ...this.starterPhrases].filter(p => kinds.includes(p.kind) && itemKey(p) !== avoid)
     return src.length ? src[Math.floor(this.rng() * src.length)] : null
-  }
-
-  /* a Bekat: an echo, then an answer question (or a second echo, or "What's this?" with a picture) */
-  nextBekat() {
-    const lines = []
-    const first = this.nextPhrase(['echo'])
-    if (first) lines.push(this.mark(this.instance(first, 'echo')))
-    // the server's own phrases first (an answer, else a second echo); the starter deck only when it has none
-    const avoid = first ? itemKey(first) : ''
-    const fromServer = (kind) => {
-      const used = this.usedPhrases || (this.usedPhrases = new Set())
-      const it = this.bekat.find(p => p.kind === kind && !used.has(itemKey(p)) && itemKey(p) !== avoid)
-      if (it) used.add(itemKey(it))
-      return it || null
-    }
-    const second = fromServer('answer') || fromServer('echo') || this.nextPhrase(['answer'], avoid) || this.nextPhrase(['echo'], avoid)
-    if (second && (!first || itemKey(second) !== itemKey(first))) lines.push(this.mark(this.instance(second, second.kind)))
-    if (lines.length < 2) {
-      const pics = this.pool.filter(w => hasPicture(w))
-      if (pics.length) {
-        const w = pics[Math.floor(this.rng() * pics.length)]
-        lines.push(this.mark({ ...this.instance(w, 'picture'), as: 'picture' }))
-      }
-    }
-    return lines
   }
 
   /* revive: a word missed in this run (or one seen), the second time a phrase */
@@ -225,10 +202,5 @@ export class Deck {
     if (!src.length) return null
     const w = src[Math.floor(this.rng() * src.length)]
     return this.instance(w, 'hear')
-  }
-
-  twister() {
-    if (this.ti >= this.twisters.length) return null
-    return this.mark(this.instance(this.twisters[this.ti++], 'twister'))
   }
 }

@@ -4,9 +4,9 @@
  *   game.auto = new Autopilot({ reaction: 0.35 })   dodges by itself (window.__rnAuto = true in the page)
  *     every 0.1 s it plans the next 40 m with the solver's search (the real physics) and acts at the
  *     planned moments; plans keep a small safety margin and fall back to an exact plan when needed.
- *     In Listen mode it can also steer into the right balloon (answer: true).
+ *     At a Listen gate it can also run into the right door (answer: true).
  *   simHooks(gameRef, profile)                        a fake recogniser + voice on the engine clock
- *     profile: { latency: s, accuracy: 0..1, silence: 0..1, server: bool, serverLatency: s, wrongFirst }
+ *     profile: { latency: s, accuracy: 0..1, silence: 0..1, server: bool, serverLatency: s, wrongFirst (every gate wrong) }
  */
 import { plan } from './solver.js'
 
@@ -27,15 +27,12 @@ export class Autopilot {
 
   update(game, h) {
     if (this.cool > 0) this.cool = Math.max(0, this.cool - h)
-    if (game.phase === 'ride') {
-      if (this.answer && game.choices.length && game.director?.m?.item) {
-        const lane = game.choices.findIndex(c => c.text === game.director.m.item.text)
-        if (lane >= 0 && lane !== game.player.lane) game.steerTo(lane)
-      }
+    if (game.phase !== 'run' && game.phase !== 'resume') { this.queue.length = 0; return }
+    if (this.answer && this.steer(game)) {
       this.queue.length = 0
+      this.replanAt = 0
       return
     }
-    if (game.phase !== 'run' && game.phase !== 'resume' && game.phase !== 'brake') { this.queue.length = 0; return }
     if (this.queue.length && this.queue[0].at <= game.clock + 1e-9) {
       const a = this.queue.shift()
       game.input(a.a)
@@ -46,6 +43,16 @@ export class Autopilot {
       this.replanAt = game.clock + this.every
       this.replan(game)
     }
+  }
+
+  /* a Listen gate ahead (its run-up is clear): into the lane of the right door → true when it moved */
+  steer(game) {
+    const m = game.director?.m
+    if (!m || m.type !== 'gate' || !m.listen || m.done || !m.options || m.g.used) return false
+    const lane = m.options.findIndex(o => o.text === m.item.text)
+    const p = game.player
+    if (lane < 0 || lane === p.lane || p.laneT < 1 || p.air) return false
+    return game.steerTo(lane)
   }
 
   replan(game) {
@@ -72,15 +79,10 @@ export function simHooks(gameRef, profile = {}, extra = {}) {
   let s = seed >>> 0
   const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 }
   let active = null       // { lid, done, busy }
-  const log = { listens: 0, says: 0, maxOpenWhileSaying: 0, saying: 0, openDuringSay: 0, events: [] }
+  const log = { listens: 0, says: 0, maxOpenWhileSaying: 0, saying: 0, openDuringSay: 0, events: [], lines: [] }
   const game = () => gameRef.current || gameRef
 
-  const answerFor = (m) => {
-    const it = m.item
-    if (m.type === 'bekat' && it.kind === 'answer') return it.text
-    if (it.kind === 'fill') return it.answer || it.text
-    return it.text
-  }
+  const answerFor = (m) => (m.item.kind === 'fill' ? m.item.answer || m.item.text : m.item.text)
 
   const hooks = {
     log,
@@ -89,11 +91,12 @@ export function simHooks(gameRef, profile = {}, extra = {}) {
     prefetch: () => {},
     finish: (summary) => { log.summary = summary },
     stopVoice: () => {},
-    say: (text) => new Promise((res) => {
+    say: (text, voice) => new Promise((res) => {
       log.says++
       log.saying++
       if (active) log.openDuringSay++
       const g = game()
+      log.lines.push({ t: g.clock, text, voice })
       g.after(0.25 + String(text).length * sayRate, () => { log.saying--; res() })
     }),
     listen: (lid, ms, onInterim) => {
@@ -103,7 +106,7 @@ export function simHooks(gameRef, profile = {}, extra = {}) {
       const me = { lid, done: false, busy: false }
       active = me
       const m = g.director?.m
-      const wrong = rnd() > accuracy || (wrongFirst && m?.tries === 1 && m.type === 'balloon')
+      const wrong = rnd() > accuracy || (wrongFirst && m?.type === 'gate')
       const quiet = rnd() < silence
       const text = !m ? '' : quiet ? '' : wrong ? 'banana' : answerFor(m)
       log.events.push({ t: g.clock, lid, type: m?.type, text })

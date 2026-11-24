@@ -1,24 +1,12 @@
 /*
  * TOBY RUN — small drawn pictures for the screens around the run (RUNNER_PLAN §B1 "UI art is drawn SVG,
- * not plain icons"): power-up badges (magnit, x2, gilam, varrak), Shovqin, a picture per mission, the
- * teen runners Lola and Bek, Toby's do'ppi (drawn over the Toby's Day SVG), medals, coins, and carpet
- * swatches drawn by the same code as the 3D ornament atlas.
+ * not plain icons"): power-up badges (magnit, x2, gilam), Shovqin, the teen runners Lola and Bek, and
+ * Toby's do'ppi (drawn over the Toby's Day SVG).
  */
-import { useEffect, useId, useRef } from 'react'
-import { drawOrnament } from '../../../games/three/ornaments'
+import { useId } from 'react'
 import { TobyAvatar } from '../tobys-day/Toby'
 
 const PAL = { lapis: '#2E5AAC', turq: '#2BB3C0', saffron: '#F5B14C', pom: '#D94A5A', cream: '#F6EBD9', ink: '#16161D', violet: '#A98BFF' }
-
-export function Coin({ size = 16, className = '' }) {
-  return (
-    <svg viewBox="0 0 20 20" width={size} height={size} className={className} aria-hidden="true">
-      <circle cx="10" cy="10" r="9" fill="#F5B14C" />
-      <circle cx="10" cy="10" r="6.2" fill="none" stroke="#FFE3A6" strokeWidth="1.6" />
-      <path d="M10 6.2v7.6" stroke="#B7791F" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  )
-}
 
 /* ── power-ups ─────────────────────────────────────────────────────────── */
 
@@ -51,15 +39,6 @@ export function PowerBadge({ kind, size = 28, className = '' }) {
           <path d="M-6-10q6-4 12 0" stroke={PAL.saffron} strokeWidth="1.6" fill="none" strokeLinecap="round" />
         </g>
       )}
-      {kind === 'varrak' && (
-        <g>
-          <circle r="19" fill="#E7F0FF" />
-          <path d="M0-14l9 9-9 11-9-11z" fill={PAL.pom} stroke="#9E2A3C" strokeWidth="1.2" strokeLinejoin="round" />
-          <path d="M0-14v20M-9-5h18" stroke={PAL.cream} strokeWidth="1.2" />
-          <path d="M0 6q-3 4 0 7t0 6" stroke="#6d5843" strokeWidth="1.2" fill="none" />
-          <path d="M-2 11l-3 1M2 15l3 1" stroke={PAL.saffron} strokeWidth="1.8" strokeLinecap="round" />
-        </g>
-      )}
     </svg>
   )
 }
@@ -90,126 +69,6 @@ export function ShovqinFigure() {
       <circle cx="-6" cy="1" r="3" fill="#fff" /><circle cx="6" cy="1" r="3" fill="#fff" />
       <circle cx="-5.6" cy="1.6" r="1.5" fill={PAL.ink} /><circle cx="6.4" cy="1.6" r="1.5" fill={PAL.ink} />
       <path d="M-4 8q4-2 8 0" stroke="#3b2a7a" strokeWidth="1.8" fill="none" strokeLinecap="round" />
-    </g>
-  )
-}
-
-/* ── a picture per mission ─────────────────────────────────────────────── */
-
-const MISSION_BG = { speak: '#2A2440', run: '#1E2A33' }
-
-export function MissionArt({ id, kind = 'speak', size = 48, className = '' }) {
-  const s = id
-  return (
-    <svg viewBox="-24 -24 48 48" width={size} height={size} className={className} aria-hidden="true">
-      <rect x="-24" y="-24" width="48" height="48" rx="14" fill={MISSION_BG[kind] || MISSION_BG.speak} />
-      {s === 'say8' && (
-        <g>
-          <path d="M-14-11h28a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-16l-7 6v-6h-5a4 4 0 0 1-4-4v-12a4 4 0 0 1 4-4z" fill={PAL.cream} />
-          {[-7, 0, 7].map(x => <circle key={x} cx={x} cy="-1" r="2.3" fill={PAL.lapis} />)}
-          <path d="M13-17l1.6 3.2 3.5.5-2.5 2.5.6 3.5-3.2-1.7-3.2 1.7.6-3.5-2.5-2.5 3.5-.5z" fill={PAL.saffron} />
-        </g>
-      )}
-      {s === 'fix3' && (
-        <g>
-          <rect x="-16" y="-14" width="22" height="11" rx="5.5" fill={PAL.pom} />
-          <path d="M-12-8.5h14" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeDasharray="3 2" />
-          <path d="M-2 14l12-12a5.5 5.5 0 1 1 4 4l-12 12z" fill="#C9D1DC" stroke="#8A94A6" strokeWidth="1.2" />
-          <circle cx="14" cy="-2" r="2" fill={MISSION_BG.speak} />
-          <path d="M-14 6l4 4 7-8" stroke="#34D3A0" strokeWidth="2.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-        </g>
-      )}
-      {s === 'bekat2' && (
-        <g>
-          <rect x="-17" y="-15" width="34" height="18" rx="5" fill="#16224A" />
-          <circle cx="-9" cy="-6" r="5" fill={PAL.saffron} />
-          <path d="M-11-9h3a2 2 0 0 1 0 3h-3zm0 3h3.5a2 2 0 0 1 0 3h-3.5z" fill="#16224A" />
-          <path d="M-1-9h13M-1-4h9" stroke={PAL.cream} strokeWidth="2" strokeLinecap="round" />
-          <rect x="-19" y="8" width="38" height="5" rx="2" fill={PAL.cream} />
-          <rect x="-19" y="8" width="38" height="1.6" fill={PAL.saffron} />
-          {[-6, 6].map(x => <path key={x} d={`M${x} 15l1.4 2.8 3.1.4-2.2 2.2.5 3-2.8-1.5-2.8 1.5.5-3-2.2-2.2 3.1-.4z`} transform="translate(0 -3)" fill={PAL.saffron} />)}
-        </g>
-      )}
-      {s === 'revive1' && (
-        <g>
-          <path d="M0 15S-16 5-16-5a8 8 0 0 1 16-3 8 8 0 0 1 16 3C16 5 0 15 0 15z" fill={PAL.pom} />
-          <rect x="-3.5" y="-9" width="7" height="12" rx="3.5" fill="#fff" />
-          <path d="M-7-1a7 7 0 0 0 14 0M0 6v3" stroke="#fff" strokeWidth="1.8" fill="none" strokeLinecap="round" />
-        </g>
-      )}
-      {(s === 'fast5' || s === 'pass10') && (
-        <g>
-          <circle cy="3" r="14" fill={PAL.cream} />
-          <circle cy="3" r="11" fill="#fff" stroke={PAL.lapis} strokeWidth="2" />
-          <rect x="-3" y="-15" width="6" height="4" rx="1.5" fill={PAL.lapis} />
-          {s === 'fast5'
-            ? <path d="M2-5l-6 9h5l-2 8 7-10h-5z" fill={PAL.saffron} stroke="#B7791F" strokeWidth="0.8" strokeLinejoin="round" />
-            : <path d="M-5 3l4 4 7-8" stroke="#34D3A0" strokeWidth="3" fill="none" strokeLinecap="round" strokeLinejoin="round" />}
-        </g>
-      )}
-      {s === 'puff2' && (
-        <g transform="translate(-3 2) scale(0.62)">
-          <g fill="#7C5BEF"><circle cx="-12" cy="4" r="10" /><circle cx="10" cy="4" r="10" /><circle cy="-3" r="13" /><rect x="-20" y="2" width="40" height="11" rx="5.5" /></g>
-          <path d="M-6 0l4 1M6 0l-4 1" stroke="#3b2a7a" strokeWidth="2.4" strokeLinecap="round" />
-          <path d="M24-8q8 0 12 6M26 2q8 2 10 8M22 12q6 4 6 10" stroke={PAL.cream} strokeWidth="3" fill="none" strokeLinecap="round" />
-        </g>
-      )}
-      {s === 'learn5' && (
-        <g>
-          <path d="M-17-10q8-4 17 0v22q-9-4-17 0z" fill={PAL.cream} />
-          <path d="M17-10q-8-4-17 0v22q9-4 17 0z" fill="#E9DCC4" />
-          <path d="M-13-4h9M-13 1h9M4-4h9M4 1h6" stroke={PAL.lapis} strokeWidth="1.6" strokeLinecap="round" />
-          <path d="M14-18l1.4 3 3.1.4-2.2 2.2.5 3-2.8-1.5-2.8 1.5.5-3-2.2-2.2 3.1-.4z" fill={PAL.saffron} />
-        </g>
-      )}
-      {s === 'run2000' && (
-        <g>
-          <path d="M-18 18L-3-12h6L18 18z" fill="#3A3F4F" />
-          <path d="M-8 18L-1-12M8 18L1-12" stroke="#C9D1DC" strokeWidth="1.4" />
-          {[-6, 0, 6, 12].map((y, i) => <path key={y} d={`M${-6 - i * 2.4} ${y}h${12 + i * 4.8}`} stroke="#6B7080" strokeWidth="1.2" />)}
-          <path d="M6-18v14" stroke={PAL.cream} strokeWidth="1.6" />
-          <path d="M6-18h10l-3 3.5 3 3.5H6z" fill={PAL.pom} />
-        </g>
-      )}
-      {s === 'coins300' && (
-        <g>
-          {[10, 5, 0].map((y, i) => <g key={y}><ellipse cx={-4 + i * 2} cy={y} rx="11" ry="4" fill="#B7791F" /><ellipse cx={-4 + i * 2} cy={y - 2} rx="11" ry="4" fill={PAL.saffron} /></g>)}
-          <circle cx="9" cy="-8" r="8" fill={PAL.saffron} stroke="#FFE3A6" strokeWidth="1.6" />
-          <path d="M9-12v8" stroke="#B7791F" strokeWidth="1.8" strokeLinecap="round" />
-        </g>
-      )}
-      {s === 'roll10' && (
-        <g>
-          <path d="M-16 16V-10M16 16V-10" stroke="#9AA3B2" strokeWidth="2.4" />
-          <rect x="-18" y="-14" width="36" height="9" rx="2" fill={PAL.pom} />
-          <path d="M-10-9.5h20" stroke="#fff" strokeWidth="2.6" strokeDasharray="4 3" />
-          <circle cx="0" cy="10" r="6" fill={PAL.cream} />
-          <path d="M-9 4a10 10 0 0 1 16-2" stroke={PAL.saffron} strokeWidth="2" fill="none" strokeLinecap="round" />
-          <path d="M8 0l-1 3.5-3.4-1" stroke={PAL.saffron} strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-        </g>
-      )}
-      {s === 'roof200' && (
-        <g>
-          <rect x="-19" y="-2" width="38" height="15" rx="3" fill={PAL.lapis} />
-          <rect x="-19" y="4" width="38" height="2" fill={PAL.cream} />
-          {[-14, -6, 2, 10].map(x => <rect key={x} x={x} y="-0.5" width="5" height="4" rx="1" fill="#16202C" />)}
-          <circle cx="-11" cy="15" r="2.6" fill={PAL.ink} /><circle cx="11" cy="15" r="2.6" fill={PAL.ink} />
-          <path d="M-12-8h22" stroke={PAL.saffron} strokeWidth="2.4" strokeLinecap="round" />
-          <path d="M6-12l5 4-5 4" stroke={PAL.saffron} strokeWidth="2.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-        </g>
-      )}
-      {s === 'magnet3' && <g transform="scale(0.95)"><PowerBadgeInner kind="magnet" /></g>}
-    </svg>
-  )
-}
-
-function PowerBadgeInner({ kind }) {
-  if (kind !== 'magnet') return null
-  return (
-    <g>
-      <path d="M-10-10v9a10 10 0 0 0 20 0v-9h-6.5v9a3.5 3.5 0 0 1-7 0v-9z" fill={PAL.pom} />
-      <path d="M-10-10h6.5v4.5H-10zM3.5-10H10v4.5H3.5z" fill="#E8EDF3" />
-      <path d="M-15-13l-3-3M15-13l3-3M0-16v-3" stroke={PAL.saffron} strokeWidth="2" strokeLinecap="round" />
     </g>
   )
 }
@@ -332,32 +191,4 @@ export function TobyLook({ outfit = '', className = '', mood = 'happy', pose = '
 export function RunnerLook({ runner = 'toby', outfit = '', className = '', cheer = false }) {
   if (runner === 'lola' || runner === 'bek') return <KidArt who={runner} className={className} cheer={cheer} />
   return <TobyLook outfit={outfit} className={className} pose={cheer ? 'cheer' : 'rest'} />
-}
-
-/* ── medals and swatches ───────────────────────────────────────────────── */
-
-export function Medal({ rank, size = 30 }) {
-  const col = rank === 1 ? ['#F5B14C', '#FFE3A6'] : rank === 2 ? ['#C9D1DC', '#F1F4F8'] : ['#D08A5A', '#F3C8A6']
-  return (
-    <svg viewBox="-16 -18 32 36" width={size} height={size * 36 / 32} aria-hidden="true">
-      <path d="M-9-18l5 13h8l5-13z" fill={rank === 1 ? PAL.pom : rank === 2 ? PAL.lapis : PAL.turq} />
-      <circle cy="6" r="11" fill={col[0]} />
-      <circle cy="6" r="7.5" fill="none" stroke={col[1]} strokeWidth="1.8" />
-      <text y="10.5" textAnchor="middle" fontSize="11" fontWeight="900" fill="#16161D" fontFamily="system-ui, sans-serif">{rank}</text>
-    </svg>
-  )
-}
-
-/* a carpet (or any ornament) drawn into a small canvas */
-export function Swatch({ ornament, size = 64, className = '' }) {
-  const ref = useRef(null)
-  useEffect(() => {
-    const c = ref.current
-    if (!c) return
-    const px = Math.round(size * Math.min(2, window.devicePixelRatio || 1))
-    c.width = px
-    c.height = px
-    drawOrnament(c.getContext('2d'), ornament, 0, 0, px)
-  }, [ornament, size])
-  return <canvas ref={ref} className={className} style={{ width: size, height: size }} aria-hidden="true" />
 }

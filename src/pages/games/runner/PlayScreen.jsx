@@ -1,6 +1,8 @@
 /*
- * TOBY RUN — the run (RUNNER_PLAN §B9.1 PlayScreen): the 3D world, a minimal HUD written through refs,
- * the prompt card, the Bekat panel, the revive card, toasts, the pause sheet and the swipe layer.
+ * TOBY RUN — the run (RUNNER_PLAN §B9.1 PlayScreen): the 3D world, a minimal HUD written through refs, the
+ * word-gate card (with its ring: how much of the way to the gate is left), the revive card, toasts ("Tezroq!"
+ * as a burst of its own), the pause sheet and the swipe layer. The run starts straight with 3-2-1, and the
+ * world never stops except on a crash.
  * It adapts useSpeech / voiceTts / sfx to the engine's hooks (§B9.3): one continuous listen per window,
  * judged on every interim result; the model voice never plays while the mic is open.
  *
@@ -10,26 +12,26 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion as Motion } from 'framer-motion'
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ear, Flag, LogOut, Pause, Play, RotateCcw, Sparkles, Volume2, VolumeX, X,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ear, Flag, LogOut, Pause, Play, RotateCcw, Sparkles, Volume2, VolumeX, X, Zap,
 } from 'lucide-react'
 import { preloadLines, sayLine, stopVoice } from '../../../games/voice/voiceTts'
 import { RunnerEngine } from './engine/engine.js'
 import { Deck } from './engine/deck.js'
 import { Autopilot } from './engine/autopilot.js'
 import { bindInput } from './engine/input.js'
-import { BIOME_TITLES, LEVEL_INFO, TOAST_TEXT, starterDeck } from './content'
+import { BIOME_TITLES, PLAY_TEXT, TOAST_TEXT, starterDeck } from './content'
 import { duck, playSfx, setMusic, unlockSfx } from './sfx'
 import { PowerBadge, ShovqinArt } from './art'
 import RunnerView from './RunnerView'
 import PromptCard, { Bar, MicRow, Picture, WordLine } from './PromptCard'
-import StationPanel from './StationPanel'
 
 const INITIAL = {
-  phase: 'ready', count: null, card: null, station: null, revive: null, toast: null, paused: false,
+  phase: 'ready', count: null, card: null, revive: null, toast: null, faster: null, paused: false,
   shovqin: false, powers: null, listenMode: false, hint: '',
 }
 const GLASS = 'border border-white/[0.08] bg-[#0B0B10]/70 backdrop-blur-md'
 const BTN = 'flex h-14 w-full items-center justify-center gap-2 rounded-2xl text-base font-bold transition lg:h-[60px] lg:text-lg'
+const PAD = `flex h-16 w-16 items-center justify-center rounded-2xl ${GLASS}`
 const wait = (ms) => new Promise(r => setTimeout(r, ms))
 
 function CoinDot({ size = 16 }) {
@@ -59,7 +61,7 @@ function Toast({ toast, onListen }) {
   return (
     <Motion.div key={t.id} initial={{ opacity: 0, y: -10, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8 }}
       className={`pointer-events-auto mx-auto flex max-w-[360px] items-center gap-3 rounded-2xl px-4 py-3 lg:max-w-md ${GLASS} bg-[#0B0B10]/85`}>
-      {t.kind === 'magnet' || t.kind === 'gilam' || t.kind === 'varrak' ? <PowerBadge kind={t.kind} size={36} className="flex-shrink-0" /> : (
+      {t.kind === 'magnet' || t.kind === 'gilam' ? <PowerBadge kind={t.kind} size={36} className="flex-shrink-0" /> : (
         <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-[#A98BFF]/15 text-[#A98BFF]">
           {t.kind === 'listen' || t.kind === 'mic-tip' ? <Ear size={18} /> : <Sparkles size={18} />}
         </span>
@@ -68,6 +70,19 @@ function Toast({ toast, onListen }) {
       {t.offerListen && (
         <button type="button" onClick={onListen} className="flex-shrink-0 rounded-full bg-white/[0.1] px-3 py-1.5 text-[13px] font-bold text-white hover:bg-white/[0.16]">Tinglash</button>
       )}
+    </Motion.div>
+  )
+}
+
+/* "Tezroq!": the speed steps up — a short burst under the HUD (transform + opacity only) */
+function FasterBurst() {
+  return (
+    <Motion.div initial={{ opacity: 0, scale: 0.6, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 1.25, y: -10 }}
+      transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+      className="pointer-events-none absolute inset-x-0 top-[18%] z-20 flex justify-center lg:top-[16%]">
+      <span className="flex items-center gap-1.5 text-[44px] font-black italic leading-none tracking-tight text-[#F5B14C] drop-shadow-[0_6px_24px_rgba(0,0,0,0.55)] lg:text-[64px]">
+        <Zap size={38} className="fill-current" strokeWidth={2.2} aria-hidden="true" />{TOAST_TEXT.faster}
+      </span>
     </Motion.div>
   )
 }
@@ -130,6 +145,7 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
   const coinsRef = useRef(null)
   const distRef = useRef(null)
   const barRef = useRef(null)
+  const ringRef = useRef(null)
   const onOverRef = useRef(onOver)
   const busyRef = useRef(false)
   const soundRef = useRef(sound)
@@ -144,8 +160,13 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
     const { level: lv, deckData: dd, settings: st, outfit: of, carpet: cp, runner: rn, upgrades: up, mode: md } = startRef.current
     let active = 0
     const reduced = !!st.reduce || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    const set = (patch) => setView(v => ({ ...v, ...patch }))
-    // tests: window.__rnCfg overrides the server's config (e.g. Bekats closer together)
+    // "Tezroq!" comes through the toast hook, but bursts on its own (it never hides a mic tip, a card never hides it)
+    const set = (patch) => setView(v => {
+      if (patch.toast?.kind !== 'faster') return { ...v, ...patch }
+      const { toast, ...rest } = patch
+      return { ...v, ...rest, faster: toast }
+    })
+    // tests: window.__rnCfg overrides the server's config (e.g. gates closer together)
     // server_stt rides along: a recogniser that breaks mid-run must not fall back to Whisper when the admin switched it off
     const cfg = { ...(dd?.config || {}), ...(dd ? { server_stt: dd.server_stt !== false } : {}), ...(window.__rnDebug && window.__rnCfg ? window.__rnCfg : {}) }
     // no recogniser here and no server speech (admin switch, or nothing left today): Listen mode
@@ -194,7 +215,8 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
     const seed = dd?.seed || Math.floor(Math.random() * 1e9) + 1
     const deck = new Deck(items, { level: lv, seed, starter: starterDeck(lv) })
     const game = new RunnerEngine({
-      level: lv, deck, config: cfg, hooks, ui: { score: scoreRef, coins: coinsRef, dist: distRef, bar: barRef }, seed, sttMode: md === 'server' ? 'server' : 'browser',
+      level: lv, deck, config: cfg, hooks, ui: { score: scoreRef, coins: coinsRef, dist: distRef, bar: barRef, ring: ringRef }, seed,
+      sttMode: md === 'server' ? 'server' : 'browser',
       reduced, calm: !!st.calm, listenMode, hearAlways: !!st.hearAlways, outfit: of || '', upgrades: up || {},
       carpet: cp || 'carpet-klassik', runner: rn || 'toby',
       startBiome: window.__rnDebug && Number.isInteger(window.__rnBiome) ? window.__rnBiome : 0,
@@ -239,16 +261,22 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
     const id = setTimeout(() => setView(v => ({ ...v, toast: null })), view.toast.offerListen ? 6000 : 2600)
     return () => clearTimeout(id)
   }, [view.toast])
+  useEffect(() => {
+    if (!view.faster) return undefined
+    const id = setTimeout(() => setView(v => ({ ...v, faster: null })), 1300)
+    return () => clearTimeout(id)
+  }, [view.faster])
 
-  const G = () => gameRef.current
-  const { phase, count, card, station, revive, toast, paused, powers, listenMode, pauseInfo } = view
-  const running = phase === 'running' || phase === 'ride' || phase === 'station' || phase === 'crash' || phase === 'countdown'
+  const { phase, count, card, revive, toast, faster, paused, powers, listenMode, pauseInfo } = view
+  const running = phase === 'running' || phase === 'crash' || phase === 'countdown'
   const serverMode = mode === 'server'
-  const resume = () => { unlockSfx(); speech.prime(); G()?.resume() }
-  const toListen = () => { G()?.director?.chooseListenMode(); setView(v => ({ ...v, toast: null })) }
-  const tap = (i) => G()?.director?.tapChoice(i)
-  const L = LEVEL_INFO[level]
-  const pressed = (a) => (e) => { e.preventDefault(); G()?.input(a) }
+  const buttons = !!settings.buttons && running && !revive
+  // (event handlers only: the game lives in a ref, never read while rendering)
+  const pauseOrExit = () => (running ? gameRef.current?.pause() : onExit())
+  const resume = () => { unlockSfx(); speech.prime(); gameRef.current?.resume() }
+  const toListen = () => { gameRef.current?.director?.chooseListenMode(); setView(v => ({ ...v, toast: null })) }
+  const tap = (i) => gameRef.current?.director?.tapChoice(i)
+  const onPad = (e) => { e.preventDefault(); gameRef.current?.input(e.currentTarget.dataset.act) }
 
   return (
     <div className="fixed inset-0 select-none overflow-hidden bg-[#0B0B10] text-white [touch-action:manipulation]">
@@ -260,7 +288,7 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
       {/* HUD */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3 pt-[max(10px,env(safe-area-inset-top))] lg:px-6 lg:pt-5">
         <div className="pointer-events-auto flex items-center gap-2">
-          <button type="button" aria-label={running ? 'Pauza' : 'Chiqish'} onClick={() => (running ? G()?.pause() : onExit())}
+          <button type="button" aria-label={running ? 'Pauza' : 'Chiqish'} onClick={pauseOrExit}
             className={`flex h-12 w-12 items-center justify-center rounded-full text-white transition hover:bg-black/70 ${GLASS}`}>
             {running ? <Pause size={18} className="fill-white" /> : <X size={20} />}
           </button>
@@ -284,38 +312,27 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
         </div>
       </div>
 
-      {/* Shovqin is chasing: say the next word right to blow it away */}
+      {/* Shovqin is chasing: say the word at the next gate to blow it away */}
       <AnimatePresence>
-        {view.shovqin && running && !card && !station && (
+        {view.shovqin && running && !card && (
           <Motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className={`pointer-events-none absolute left-3 top-[max(70px,calc(env(safe-area-inset-top)+64px))] z-20 flex items-center gap-2 rounded-2xl py-1.5 pl-1.5 pr-3 lg:left-6 lg:top-24 ${GLASS}`}>
             <ShovqinArt size={40} />
-            <span className="text-[13px] font-bold leading-tight text-white/85">Shovqin quvyapti!<br /><span className="font-semibold text-white/55">Keyingi so‘zni to‘g‘ri ayting</span></span>
+            <span className="text-[13px] font-bold leading-tight text-white/85">{PLAY_TEXT.shovqin}<br /><span className="font-semibold text-white/55">{PLAY_TEXT.shovqinSay}</span></span>
           </Motion.div>
         )}
       </AnimatePresence>
 
-      {/* the prompt card */}
-      {/* phones: at the bottom (Toby and his balloon stay in view above it); desktop: top left */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-[max(14px,env(safe-area-inset-bottom))] z-10 px-3 lg:inset-x-auto lg:bottom-auto lg:left-8 lg:top-24 lg:w-[500px] lg:px-0">
+      {/* the word-gate card — phones: at the bottom (above the buttons when they are on); desktop: top left */}
+      <div className={`pointer-events-none absolute inset-x-0 z-10 px-3 lg:inset-x-auto lg:bottom-auto lg:left-8 lg:top-24 lg:w-[500px] lg:px-0 ${buttons ? 'bottom-[calc(max(14px,env(safe-area-inset-bottom))+76px)]' : 'bottom-[max(14px,env(safe-area-inset-bottom))]'}`}>
         <AnimatePresence mode="wait">
           {card && (
-            <PromptCard key={card.id} card={card} barRef={barRef} interim={interim} listening={listening} busy={busy}
+            <PromptCard key={card.id} card={card} endsAt={card.endsAt} ringRef={ringRef} interim={interim} listening={listening} busy={busy}
               serverMode={serverMode} level={micLevel} onChoice={tap} />
           )}
         </AnimatePresence>
         <AnimatePresence>
           {toast && !card && <div className="mt-2"><Toast toast={toast} onListen={toListen} /></div>}
-        </AnimatePresence>
-      </div>
-
-      {/* the Bekat */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-3 pb-[max(14px,env(safe-area-inset-bottom))] lg:bottom-6 lg:left-auto lg:right-8 lg:w-[500px] lg:px-0">
-        <AnimatePresence>
-          {station && (
-            <StationPanel key="station" station={station} barRef={barRef} interim={interim} listening={listening} busy={busy}
-              serverMode={serverMode} level={micLevel} onChoice={tap} />
-          )}
         </AnimatePresence>
       </div>
 
@@ -329,21 +346,17 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
           </Motion.div>
         )}
       </AnimatePresence>
-      {phase === 'ready' && (
-        <div className="pointer-events-none absolute inset-x-0 top-[24%] z-20 flex justify-center px-5">
-          <div className={`rounded-[28px] px-6 py-5 text-center ${GLASS} bg-[#0B0B10]/80`}>
-            <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: L?.color || '#A98BFF' }}>{level} · {L?.title}</p>
-            <p className="mt-1 text-2xl font-black tracking-tight lg:text-3xl">Tayyormisiz?</p>
-            <p className="mt-1.5 text-[14px] font-medium text-white/60">Barmoq bilan surib boshqaring — sharda gapiring</p>
-          </div>
-        </div>
-      )}
+
+      {/* the speed steps up */}
+      <AnimatePresence>
+        {faster && running && <FasterBurst key={faster.id} />}
+      </AnimatePresence>
 
       {/* revive by voice */}
       <AnimatePresence>
         {revive && (
           <ReviveCard key="revive" revive={revive} barRef={barRef} interim={interim} listening={listening} busy={busy} serverMode={serverMode}
-            level={micLevel} onSkip={() => G()?.director?.skipRevive()} onChoice={tap} />
+            level={micLevel} onSkip={() => gameRef.current?.director?.skipRevive()} onChoice={tap} />
         )}
       </AnimatePresence>
 
@@ -353,24 +366,24 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
         </div>
       )}
 
-      {/* on-screen buttons (setting "Tugmalar") */}
-      {settings.buttons && running && !station && !revive && !card && (
+      {/* on-screen buttons (setting "Tugmalar") — they stay during a gate card: the child steers into a door */}
+      {buttons && (
         <div className="absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-3 pb-[max(14px,env(safe-area-inset-bottom))]">
           <div className="flex gap-2">
-            <button type="button" aria-label="Chapga" onPointerDown={pressed('left')} className={`flex h-16 w-16 items-center justify-center rounded-2xl ${GLASS}`}><ArrowLeft size={26} /></button>
-            <button type="button" aria-label="O‘ngga" onPointerDown={pressed('right')} className={`flex h-16 w-16 items-center justify-center rounded-2xl ${GLASS}`}><ArrowRight size={26} /></button>
+            <button type="button" aria-label="Chapga" data-act="left" onPointerDown={onPad} className={PAD}><ArrowLeft size={26} /></button>
+            <button type="button" aria-label="O‘ngga" data-act="right" onPointerDown={onPad} className={PAD}><ArrowRight size={26} /></button>
           </div>
           <div className="flex gap-2">
-            <button type="button" aria-label="Yumalash" onPointerDown={pressed('roll')} className={`flex h-16 w-16 items-center justify-center rounded-2xl ${GLASS}`}><ArrowDown size={26} /></button>
-            <button type="button" aria-label="Sakrash" onPointerDown={pressed('jump')} className={`flex h-16 w-16 items-center justify-center rounded-2xl ${GLASS}`}><ArrowUp size={26} /></button>
+            <button type="button" aria-label="Yumalash" data-act="roll" onPointerDown={onPad} className={PAD}><ArrowDown size={26} /></button>
+            <button type="button" aria-label="Sakrash" data-act="jump" onPointerDown={onPad} className={PAD}><ArrowUp size={26} /></button>
           </div>
         </div>
       )}
 
-      {/* biome name when a new one rolls in */}
-      {listenMode && !card && running && (
+      {/* Listen mode, between gates */}
+      {listenMode && !card && running && !buttons && (
         <div className="pointer-events-none absolute bottom-[max(14px,env(safe-area-inset-bottom))] left-1/2 z-10 -translate-x-1/2">
-          <span className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-bold text-white/70 ${GLASS}`}><Ear size={14} /> Tinglash rejimi</span>
+          <span className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-bold text-white/70 ${GLASS}`}><Ear size={14} /> {PLAY_TEXT.listenMode}</span>
         </div>
       )}
 
@@ -390,7 +403,7 @@ export default function PlayScreen({ level, deckData, settings, outfit, carpet, 
                     <Ear size={18} /> Tinglash rejimi (mikrofonsiz)
                   </button>
                 )}
-                <button type="button" onClick={() => G()?.quit()} className={`${BTN} bg-white/[0.08] text-white hover:bg-white/[0.12]`}>
+                <button type="button" onClick={() => gameRef.current?.quit()} className={`${BTN} bg-white/[0.08] text-white hover:bg-white/[0.12]`}>
                   <Flag size={18} /> Yakunlash — natijani ko‘rish
                 </button>
                 <button type="button" onClick={onRestart} className={`${BTN} bg-white/[0.05] text-white/85 hover:bg-white/[0.09]`}>

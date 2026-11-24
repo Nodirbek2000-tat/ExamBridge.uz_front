@@ -1,334 +1,222 @@
 /*
- * TOBY RUN — results (RUNNER_PLAN §B4.4): the score (the server's when it answers), what was said, one
- * chip per item (✓ / ~ / ✗ — shape and colour), "Toby eshitdi: …", ▶ the model voice, 🎙 one more try,
- * and the Tuzat drill: the red items again (at most 5), calm, no world — +10 coins per fix.
- * Retries go to POST /runner/practice/ (no box change; due moves). Honest words: "Toby tushundi".
- *
- * Below: missions finished in this run (their coins are already in the wallet), today's missions, and a
- * way to the weekly boards.
+ * TOBY RUN — results: one look, one tap. Toby cheers, the big score counts up (the server's when it
+ * answered, otherwise the client's), "Yangi rekord!" with confetti, "So‘zlar: N" (first-try passes)
+ * and "Rekord", the pictures of the words said right (tap one: the teacher says it again), and one huge
+ * "Yana o‘ynash" that starts the next run at once (the next deck is prefetched). A small "Chiqish" goes
+ * to the games hub. Motion is transforms and opacity only, and stops under prefers-reduced-motion.
  */
-import { useEffect, useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { AnimatePresence, motion as Motion } from 'framer-motion'
-import { Check, ChevronLeft, Home, Loader2, Mic, Play, RotateCcw, Trophy, Volume2, Wrench, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { motion as Motion } from 'framer-motion'
+import { Loader2, LogOut, Mic, RotateCcw, Trophy, Volume2 } from 'lucide-react'
 import { sayLine, stopVoice } from '../../../games/voice/voiceTts'
-import { judge, tipFor } from './engine/judge.js'
-import { COINS } from './engine/levels.js'
 import { ACCENT, LEVEL_INFO } from './content'
-import { getBoard, postPractice } from './api'
-import { MicRow, Picture, WordLine } from './PromptCard'
-import { MissionList, MissionRow } from './MissionsScreen'
-import { Coin } from './art'
+import { RunnerLook } from './art'
+import { Picture } from './PromptCard'
 
-const CARD = 'rounded-[24px] border border-white/[0.08] bg-[#111118]'
-const LABEL = 'text-[11px] font-bold uppercase tracking-[0.2em] text-white/40 lg:text-xs'
-const STATUS = {
-  ok: { icon: Check, cls: 'bg-emerald-400 text-[#0B0B10]', label: 'Birinchi urinishda' },
-  close: { icon: null, cls: 'bg-amber-300 text-[#0B0B10]', label: 'Deyarli' },
-  miss: { icon: X, cls: 'bg-rose-400 text-[#0B0B10]', label: 'Mashq kerak' },
-  skip: { icon: null, cls: 'bg-white/[0.12] text-white/60', label: 'Eshitilmadi' },
-  fixed: { icon: Check, cls: 'bg-[#A98BFF] text-[#0B0B10]', label: 'Tuzatildi' },
-}
+const CSS = `
+@keyframes rnr-hop { 0%, 100% { transform: translateY(0) scale(1.03, .97) } 45% { transform: translateY(-9%) scale(.98, 1.03) } 70% { transform: translateY(0) scale(1, 1) } }
+@keyframes rnr-confetti { 0% { transform: translate(0, 0) rotate(0) scale(1); opacity: 1 } 80% { opacity: 1 }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)) scale(.7); opacity: 0 } }
+@keyframes rnr-pop { from { transform: scale(.6); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes rnr-badge { 0% { transform: scale(.4) rotate(-8deg); opacity: 0 } 60% { transform: scale(1.12) rotate(2deg); opacity: 1 } 100% { transform: none; opacity: 1 } }
+@keyframes rnr-ring { 0% { transform: scale(1); opacity: .7 } 100% { transform: scale(1.06, 1.38); opacity: 0 } }
+.rnr-more { display: none }
+@media (min-height: 760px) { .rnr-more { display: flex } }
+@media (prefers-reduced-motion: reduce) { .rnr-a { animation: none !important } }
+`
 
-/* one row per item: the best it reached in this run */
-function itemsOf(outcomes) {
-  const map = new Map()
-  for (const o of outcomes) {
-    const key = `${o.k}:${o.id}:${o.m === 's' ? 's' : 'b'}`
-    let it = map.get(key)
-    if (!it) { it = { key, o, list: [] }; map.set(key, it) }
-    it.list.push(o)
+const PALETTE = ['#A98BFF', '#F5B14C', '#2BB3C0', '#D94A5A', '#F6EBD9', '#3BAA6B']
+// a burst of 18 pieces, fixed (no randomness during render)
+const CONFETTI = Array.from({ length: 18 }, (_, i) => {
+  const a = (i * 137.5 * Math.PI) / 180
+  const d = 90 + ((i * 37) % 70)
+  return {
+    dx: `${Math.round(Math.cos(a) * d * 1.25)}px`, dy: `${Math.round(Math.sin(a) * d - 40)}px`,
+    rot: `${(i % 2 ? 1 : -1) * (160 + i * 23)}deg`, color: PALETTE[i % PALETTE.length],
+    w: i % 3 === 0 ? 10 : 7, h: i % 3 === 0 ? 10 : 14, round: i % 3 === 0, delay: (i % 6) * 0.03,
   }
-  return [...map.values()].map(({ key, o, list }) => {
-    const firstOk = list.some(x => x.tries <= 1 && x.v === 'ok')
-    const pass = list.some(x => x.v === 'ok' || x.v === 'close')
-    const status = firstOk ? 'ok' : pass ? 'close' : list.some(x => x.v === 'miss') ? 'miss' : 'skip'
-    const wrong = [...list].reverse().find(x => x.v === 'miss' && x.heard)
-    const heard = wrong?.heard || list[list.length - 1].heard || ''
-    return { key, o, status, heard, tip: wrong ? tipFor(o.kind === 'answer' ? '' : o.text, wrong.heard)?.text || '' : '' }
-  })
+})
+
+const fmt = (n) => Math.round(n || 0).toLocaleString('en-US')
+const reducedMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+/* the score counts up (written straight into the DOM: no React render per frame) */
+function CountUp({ value, className = '' }) {
+  const ref = useRef(null)
+  const shown = useRef(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return undefined
+    const from = shown.current
+    const to = value
+    if (from === to || reducedMotion()) {
+      shown.current = to
+      el.textContent = fmt(to)
+      return undefined
+    }
+    const delay = from === 0 ? 250 : 0
+    const dur = Math.min(1200, 600 + Math.abs(to - from) * 0.04)
+    const t0 = performance.now() + delay
+    let raf = 0
+    const tick = (now) => {
+      const k = Math.max(0, Math.min(1, (now - t0) / dur))
+      const v = from + (to - from) * (1 - (1 - k) ** 3)
+      shown.current = v
+      el.textContent = fmt(v)
+      if (k < 1) raf = requestAnimationFrame(tick)
+      else shown.current = to
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [value])
+  return <span ref={ref} className={className}>0</span>
 }
 
-// a retry is always "say it like the model" (an answer → its model answer, a fill → the whole sentence)
-const asOf = (o) => (o.as === 'picture' || o.kind === 'word' ? 'word' : 'echo')
-
-function Stat({ value, label, tone = 'text-white' }) {
+function Confetti() {
   return (
-    <div className={`${CARD} px-3 py-3 lg:px-4 lg:py-4`}>
-      <p className={`text-2xl font-black tabular-nums lg:text-3xl ${tone}`}>{value}</p>
-      <p className="mt-0.5 text-[12px] font-semibold leading-tight text-white/50 lg:text-[13px]">{label}</p>
+    <div className="pointer-events-none absolute left-1/2 top-[42%] h-0 w-0" aria-hidden="true">
+      {CONFETTI.map((c, i) => (
+        <span key={i} className="rnr-a absolute"
+          style={{
+            width: c.w, height: c.h, marginLeft: -c.w / 2, background: c.color, borderRadius: c.round ? '50%' : 3, opacity: 0,
+            '--dx': c.dx, '--dy': c.dy, '--rot': c.rot,
+            animation: `rnr-confetti 1.15s cubic-bezier(.15,.7,.3,1) ${0.1 + c.delay}s forwards`,
+          }} />
+      ))}
     </div>
   )
 }
 
-export default function ResultScreen({ result, progress, speech, onFix, onAgain, onStart, onHub, onScreen }) {
+/* the words said right in this run, with a picture (at most 8, each once) */
+function stickersOf(outcomes) {
+  const seen = new Set()
+  const out = []
+  for (const o of outcomes) {
+    if ((o.v !== 'ok' && o.v !== 'close') || !o.picture || !o.text) continue
+    const key = `${o.k}:${o.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, text: o.text, picture: o.picture, voice: o.kind === 'word' ? 'teacher' : o.voice || 'teacher' })
+    if (out.length >= 8) break
+  }
+  return out
+}
+
+export default function ResultScreen({ result, progress, loading, onAgain, onHub, onSfx }) {
   const { summary, server, pending } = result
-  // red items fixed earlier on this result (the screen can be left for the board and come back: no second reward)
-  const [rows, setRows] = useState(() => itemsOf(summary.outcomes).map(r => (result.fixedKeys?.includes(r.key) ? { ...r, status: 'fixed' } : r)))
-  const [playing, setPlaying] = useState('')
-  const [trying, setTrying] = useState('')         // key of the chip being retried
-  const [drill, setDrill] = useState(null)          // { queue: [keys], i, state, heard, words }
-  const [fixes, setFixes] = useState(() => result.fixedKeys?.length || 0)
-  const [board, setBoard] = useState(null)
   const level = summary.level
+  const L = LEVEL_INFO[level] || LEVEL_INFO.A1
   const score = server?.score ?? summary.score_client
-  const ranked = server ? server.ranked : summary.mode === 'voice'
-  const spoken = summary.outcomes.filter(o => o.v !== 'skip').length
-  const firstTry = summary.passes
-  const isNew = server ? server.new_best : score > 0 && score >= (progress.best[level] || 0)
+  const said = server?.passes ?? summary.passes ?? 0
+  const record = Math.max(server?.best || 0, progress.best[level] || 0, score || 0)
+  // creditRun has already raised the local best by this run: a tie with it means this run set it
+  const isNew = !pending && score > 0 && (server ? !!server.new_best : score >= (progress.best[level] || 0))
+  const stickers = useMemo(() => stickersOf(summary.outcomes || []), [summary])
+  const [playing, setPlaying] = useState('')
+  const cheered = useRef(false)
 
   useEffect(() => () => stopVoice(), [])
   useEffect(() => {
-    if (pending || !server) return
-    getBoard().then(setBoard).catch(() => {})
-  }, [pending, server])
+    if (!isNew || cheered.current) return
+    cheered.current = true
+    onSfx?.('perfect')
+  }, [isNew, onSfx])
 
-  const red = rows.filter(r => r.status === 'miss')
-  const counts = useMemo(() => ({
-    newWords: server?.srs?.new ?? new Set(summary.outcomes.filter(o => o.pt === 'hear').map(o => `${o.k}:${o.id}`)).size,
-    strengthened: server?.srs?.strengthened ?? 0,
-    weak: rows.filter(r => r.status === 'miss').length,
-  }), [server, summary, rows])
-
-  const play = (o) => {
-    setPlaying(o.uid || o.text)
-    Promise.race([sayLine(o.text, { voice: o.voice || 'teacher' }), new Promise(r => setTimeout(r, 6000))])
-      .then(() => setPlaying(p => (p === (o.uid || o.text) ? '' : p)))
-  }
-
-  /* one more try for an item → ok/close fixes it (practice: the server moves its due date) */
-  const tryOnce = async (row) => {
-    const o = row.o
+  const hear = (st) => {
     stopVoice()
-    speech.prime()
-    const { alternatives } = await speech.listen({ maxMs: o.kind === 'word' ? 6000 : 9000 })
-    const r = judge({ ...o, say_also: [] }, alternatives, { level, final: true, as: asOf(o) })
-    const ok = r.v === 'ok' || r.v === 'close'
-    if (ok && row.status !== 'fixed') {
-      setRows(rs => rs.map(x => (x.key === row.key ? { ...x, status: x.status === 'miss' ? 'fixed' : x.status, heard: r.heard } : x)))
-      if (row.status === 'miss' && fixes < COINS.fixMax) {
-        setFixes(f => f + 1)
-        onFix?.(COINS.fix, row.key)
-      }
-      if (result.deck && (o.k === 'w' || o.k === 'p')) postPractice(result.deck, [{ k: o.k, id: o.id, v: r.v, heard: r.heard, ms: null }]).catch(() => {})
-    } else {
-      setRows(rs => rs.map(x => (x.key === row.key ? { ...x, heard: r.heard || x.heard } : x)))
-    }
-    return { ok, r }
+    setPlaying(st.key)
+    Promise.race([sayLine(st.text, { voice: st.voice }), new Promise(r => setTimeout(r, 6000))])
+      .then(() => setPlaying(p => (p === st.key ? '' : p)))
   }
-
-  const retryChip = async (row) => {
-    if (trying) return
-    setTrying(row.key)
-    try { await tryOnce(row) } finally { setTrying('') }
-  }
-
-  /* the Tuzat drill: model voice → the learner says it → next */
-  const startDrill = () => setDrill({ queue: red.slice(0, 5).map(r => r.key), i: 0, state: 'intro', heard: '', words: null })
-  useEffect(() => {
-    if (!drill || drill.state !== 'intro') return undefined
-    let alive = true
-    const row = rows.find(r => r.key === drill.queue[drill.i])
-    if (!row) return undefined
-    Promise.race([sayLine(row.o.text, { voice: row.o.voice || 'teacher' }), new Promise(r => setTimeout(r, 6000))]).then(async () => {
-      if (!alive) return
-      setDrill(d => ({ ...d, state: 'listen' }))
-      const { ok, r } = await tryOnce(row)
-      if (!alive) return
-      setDrill(d => ({ ...d, state: ok ? 'ok' : 'miss', heard: r.heard, words: r.words }))
-    })
-    return () => { alive = false }
-  }, [drill?.i, drill?.state]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const drillNext = () => setDrill(d => (d.i + 1 < d.queue.length ? { ...d, i: d.i + 1, state: 'intro', heard: '', words: null } : { ...d, state: 'done' }))
-  const drillRow = drill ? rows.find(r => r.key === drill.queue[drill.i]) : null
-  const L = LEVEL_INFO[level]
 
   return (
-    <div className="min-h-screen bg-[#0B0B10] text-white">
-      <div className="mx-auto w-full max-w-lg px-4 pb-10 pt-[max(14px,env(safe-area-inset-top))] lg:max-w-[1200px] lg:px-8">
-        <div className="mb-4 flex items-center gap-3">
-          <button type="button" onClick={onStart} aria-label="Orqaga"
-            className="flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.08] bg-[#111118] text-white/80 transition hover:bg-white/[0.06]">
-            <ChevronLeft size={21} />
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className={LABEL}>TOBY RUN · {level}</p>
-            <p className="truncate text-base font-bold lg:text-lg">Natija</p>
-          </div>
-          <span className="flex h-11 items-center gap-2 rounded-full border border-white/[0.08] bg-[#111118] px-4 text-[15px] font-bold tabular-nums">
-            <span className="h-3.5 w-3.5 rounded-full bg-[#F5B14C] shadow-[inset_0_0_0_2px_#FFE3A6]" />{progress.coins.toLocaleString('en-US')}
-          </span>
-        </div>
+    <div className="fixed inset-0 overflow-y-auto overflow-x-hidden bg-[#0B0B10] text-white">
+      <style>{CSS}</style>
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[60%] bg-[radial-gradient(ellipse_70%_60%_at_50%_0%,rgba(169,139,255,0.26),rgba(169,139,255,0)_70%)]" />
 
-        <div className="lg:grid lg:grid-cols-12 lg:gap-6">
-          <div className="lg:col-span-5">
-            <Motion.div initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
-              className="relative overflow-hidden rounded-[28px] border border-white/[0.08] bg-[radial-gradient(ellipse_at_50%_0%,#2a2440_0%,#14131c_60%,#111118_100%)] p-5 lg:p-7">
-              <p className="text-[11px] font-bold uppercase tracking-[0.22em]" style={{ color: L?.color || ACCENT }}>{L?.title}</p>
-              <div className="mt-1 flex items-end gap-3">
-                <p className="text-[56px] font-black leading-none tracking-tight tabular-nums lg:text-[72px]">{score.toLocaleString('en-US')}</p>
-                {pending && <Loader2 size={20} className="mb-3 animate-spin text-white/40" />}
+      <div className="relative mx-auto flex min-h-full w-full max-w-md flex-col items-center px-5 pb-[max(18px,env(safe-area-inset-bottom))] pt-[max(18px,env(safe-area-inset-top))] text-center lg:max-w-lg">
+        <div className="flex w-full flex-1 flex-col items-center justify-center py-2">
+          {/* Toby cheers */}
+          <div className="relative">
+            <div className="pointer-events-none absolute inset-[-28%] rounded-full bg-[radial-gradient(closest-side,rgba(169,139,255,0.35),rgba(169,139,255,0))]" />
+            <div className="relative aspect-[228/262] w-[min(36vw,17vh,170px)]">
+              <div className="rnr-a h-full w-full origin-bottom" style={{ animation: 'rnr-hop .8s ease-in-out infinite' }}>
+                <RunnerLook runner={progress.equip.runner} outfit={progress.equip.outfit} cheer className="h-full w-full" />
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {isNew && <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F5B14C] px-3 py-1 text-[13px] font-black text-[#0B0B10]"><Trophy size={14} /> Yangi rekord!</span>}
-                <span className="rounded-full bg-white/[0.07] px-3 py-1 text-[13px] font-semibold text-white/75">{summary.distance_m} m · {Math.round(summary.duration_s)} s</span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.07] px-3 py-1 text-[13px] font-semibold text-white/75"><span className="h-3 w-3 rounded-full bg-[#F5B14C] shadow-[inset_0_0_0_2px_#FFE3A6]" /> +{summary.coins} tanga</span>
-                {board?.me?.rank && ranked && <span className="rounded-full bg-[#A98BFF]/15 px-3 py-1 text-[13px] font-bold text-[#cbb9ff]">Haftalik reyting: #{board.me.rank}</span>}
-              </div>
-              <p className="mt-3 text-[13px] font-medium text-white/45">
-                {!ranked ? (summary.mode === 'listen' ? 'Tinglash rejimi — reytingga kirmaydi, so‘zlarning ma’nosi mashq qilindi.' : 'Bu o‘yin reytingga kirmadi.')
-                  : result.error ? 'Internet yo‘q — natija shu qurilmada saqlandi.' : `Ko‘paytiruvchi ×${(1 + 0.1 * Math.min(firstTry, 20)).toFixed(1)} — har birinchi urinishdagi javob +0.1.`}
+            </div>
+            {isNew && <Confetti />}
+          </div>
+
+          {/* the level, or — once the server agrees — the new record */}
+          <div className="mt-3 flex h-8 items-center justify-center">
+            {isNew ? (
+              <span className="rnr-a inline-flex items-center gap-1.5 rounded-full bg-[#F5B14C] px-4 py-1.5 text-[15px] font-black text-[#0B0B10] shadow-[0_10px_30px_-10px_rgba(245,177,76,0.9)]"
+                style={{ animation: 'rnr-badge .55s cubic-bezier(.2,.8,.2,1) both' }}>
+                <Trophy size={16} /> Yangi rekord!
+              </span>
+            ) : (
+              <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-white/45">
+                <span style={{ color: L.color }}>{level}</span> · {L.title}
               </p>
-            </Motion.div>
-
-            <div className="mt-3 grid grid-cols-3 gap-2">
-              <Stat value={spoken} label="marta gapirdingiz" />
-              <Stat value={firstTry} label="birinchi urinishda" tone="text-emerald-300" />
-              <Stat value={counts.newWords} label="yangi so‘z" tone="text-[#cbb9ff]" />
-              <Stat value={counts.strengthened} label="mustahkamlandi" />
-              <Stat value={counts.weak} label="mashq kerak" tone={counts.weak ? 'text-rose-300' : 'text-white'} />
-              <Stat value={summary.stations} label="bekat" />
-            </div>
-
-            {red.length > 0 && (
-              <button type="button" onClick={startDrill}
-                className="mt-3 flex w-full items-center gap-3 rounded-[22px] border border-[#A98BFF]/40 bg-[#A98BFF]/[0.1] p-4 text-left transition hover:bg-[#A98BFF]/[0.16]">
-                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#A98BFF] text-[#0B0B10]"><Wrench size={20} /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[16px] font-black">Tuzat · {Math.min(5, red.length)} ta</span>
-                  <span className="block text-[13px] font-medium text-white/55">Qizil so‘zlarni yana bir bor ayting — har biri +{COINS.fix} tanga</span>
-                </span>
-                <Play size={18} className="fill-current text-[#A98BFF]" />
-              </button>
             )}
-
-            {/* missions */}
-            <div className="mb-2.5 mt-5 flex items-end justify-between">
-              <h2 className={LABEL}>Missiyalar</h2>
-              <button type="button" onClick={() => onScreen?.('board')} className="text-[12px] font-bold text-[#cbb9ff] hover:text-white">Haftalik reyting →</button>
-            </div>
-            {result.missions?.length > 0 && (
-              <div className="mb-2 space-y-2">
-                {result.missions.map(c => (
-                  <Motion.div key={c.id} initial={{ scale: 0.96, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-                    className="relative rounded-[22px] border border-emerald-400/40 bg-emerald-400/[0.08] p-3">
-                    <MissionRow a={{ id: c.id, p: 0 }} compact done />
-                    <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-[#F5B14C] px-2 py-0.5 text-[12px] font-black text-[#0B0B10]"><Coin size={12} />+{c.reward}</span>
-                  </Motion.div>
-                ))}
-              </div>
-            )}
-            <div className={`${CARD} p-3.5`}>
-              <MissionList missions={progress.missions} compact />
-            </div>
-
-            <div className="mt-4 hidden gap-2 lg:grid">
-              <button type="button" onClick={onAgain} className="flex h-14 items-center justify-center gap-2 rounded-2xl text-lg font-black text-[#0B0B10]" style={{ background: ACCENT }}>
-                <RotateCcw size={19} /> Yana yugurish
-              </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={onStart} className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-white/[0.07] font-bold text-white hover:bg-white/[0.11]">Darajalar</button>
-                <button type="button" onClick={onHub} className="flex h-12 items-center justify-center gap-2 rounded-2xl bg-white/[0.07] font-bold text-white hover:bg-white/[0.11]"><Home size={17} /> O‘yinlar</button>
-              </div>
-            </div>
+          </div>
+          <div className="mt-1 flex items-center justify-center gap-2">
+            <CountUp value={score} className="text-[72px] font-black leading-none tracking-tight tabular-nums lg:text-[88px]" />
+            {pending && <Loader2 size={20} className="animate-spin text-white/35" aria-label="Tekshirilmoqda" />}
           </div>
 
-          <div className="min-w-0 lg:col-span-7">
-            <div className="mb-2.5 mt-6 flex items-end justify-between lg:mt-0">
-              <h2 className={LABEL}>Aytganlaringiz · {rows.length}</h2>
-              <p className="text-[12px] font-semibold text-white/40">Toby tushundi: ✓ · ~ · ✗</p>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {rows.map((row) => {
-                const st = STATUS[row.status]
-                const o = row.o
-                return (
-                  <div key={row.key} className={`${CARD} flex min-w-0 items-center gap-3 p-3`}>
-                    <span className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-black ${st.cls}`} aria-label={st.label}>
-                      {st.icon ? <st.icon size={16} strokeWidth={3} /> : row.status === 'close' ? '~' : '–'}
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <span className="inline-flex h-11 items-center gap-2 rounded-full border border-white/[0.08] bg-[#111118] px-4 text-[15px] font-bold text-white/80">
+              <Mic size={16} className="text-[#A98BFF]" /> So‘zlar: <b className="tabular-nums text-white">{said}</b>
+            </span>
+            <span className="inline-flex h-11 items-center gap-2 rounded-full border border-white/[0.08] bg-[#111118] px-4 text-[15px] font-bold text-white/80">
+              <Trophy size={16} className="text-[#F5B14C]" /> Rekord: <b className="tabular-nums text-white">{fmt(record)}</b>
+            </span>
+          </div>
+
+          {stickers.length > 0 && (
+            <div className="mt-4 flex max-w-[360px] flex-wrap justify-center gap-2">
+              {stickers.map((st, i) => (
+                <button key={st.key} type="button" onClick={() => hear(st)} aria-label={`Tinglash: ${st.text}`}
+                  className={`rnr-a relative w-[76px] flex-col items-center gap-1 rounded-[20px] p-1 transition-transform active:scale-95 ${i >= 4 ? 'rnr-more' : 'flex'}`}
+                  style={{ animation: `rnr-pop .35s cubic-bezier(.2,.8,.2,1) ${0.45 + i * 0.06}s backwards` }}>
+                  <span className="relative">
+                    <Picture name={st.picture} size={60} />
+                    <span className={`absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full border-2 border-[#0B0B10] ${playing === st.key ? 'bg-[#A98BFF] text-[#0B0B10]' : 'bg-[#1d1d28] text-white/70'}`}>
+                      {playing === st.key ? <Loader2 size={12} className="animate-spin" /> : <Volume2 size={12} />}
                     </span>
-                    {o.picture ? <Picture name={o.picture} size={40} className="rounded-xl" /> : null}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[16px] font-bold leading-snug">{o.kind === 'answer' ? o.prompt || o.text : o.text}</p>
-                      <p className="truncate text-[12px] font-medium text-white/45">
-                        {row.status === 'ok' || row.status === 'fixed' ? o.uz || st.label : row.heard ? <>Toby eshitdi: <span className="text-white/75">«{row.heard}»</span></> : st.label}
-                      </p>
-                      {row.tip && row.status === 'miss' && <p className="mt-0.5 text-[11px] font-medium leading-snug text-white/40">{row.tip}</p>}
-                    </div>
-                    <button type="button" onClick={() => play(o)} aria-label={`Listen: ${o.text}`}
-                      className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-white/80 hover:bg-white/[0.12]">
-                      {playing === (o.uid || o.text) ? <Loader2 size={16} className="animate-spin" /> : <Volume2 size={16} />}
-                    </button>
-                    {row.status !== 'ok' && row.status !== 'fixed' && (
-                      <button type="button" onClick={() => retryChip(row)} disabled={!!trying} aria-label={`Qayta ayting: ${o.text}`}
-                        className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full transition ${trying === row.key ? 'bg-[#A98BFF] text-[#0B0B10]' : 'bg-[#A98BFF]/15 text-[#A98BFF] hover:bg-[#A98BFF]/25'} disabled:opacity-50`}>
-                        {trying === row.key ? <Loader2 size={16} className="animate-spin" /> : <Mic size={16} />}
-                      </button>
-                    )}
-                  </div>
-                )
-              })}
-              {!rows.length && <p className={`${CARD} p-4 text-[14px] font-medium text-white/55`}>Bu safar hech narsa aytilmadi. Keyingi sharda inglizcha ayting!</p>}
+                  </span>
+                  <span className="w-full truncate text-[12px] font-bold text-white/70">{st.text}</span>
+                </button>
+              ))}
             </div>
-          </div>
+          )}
+
+          {result.error && <p className="mt-4 text-[13px] font-medium text-white/40">Internet yo‘q — natija shu qurilmada saqlandi.</p>}
         </div>
 
-        <div className="sticky bottom-0 z-10 -mx-4 mt-6 bg-gradient-to-t from-[#0B0B10] from-75% to-transparent px-4 pb-[max(16px,env(safe-area-inset-bottom))] pt-6 lg:hidden">
-          <button type="button" onClick={onAgain} className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl text-lg font-black text-[#0B0B10]" style={{ background: ACCENT }}>
-            <RotateCcw size={19} /> Yana yugurish
-          </button>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <button type="button" onClick={onStart} className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#17171F] font-bold text-white">Darajalar</button>
-            <button type="button" onClick={onHub} className="flex h-12 items-center justify-center gap-2 rounded-2xl border border-white/[0.08] bg-[#17171F] font-bold text-white"><Home size={17} /> O‘yinlar</button>
+        <div className="w-full pt-5">
+          <div className="relative">
+            {!loading && (
+              <span className="rnr-a pointer-events-none absolute inset-0 rounded-[26px] border-2 border-[#A98BFF]/70"
+                style={{ animation: 'rnr-ring 1.8s 1s ease-out infinite' }} />
+            )}
+            <Motion.button type="button" onClick={onAgain} disabled={loading} whileTap={{ scale: 0.97 }}
+              initial={{ y: 16, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.2, type: 'spring', stiffness: 420, damping: 32 }}
+              className="relative flex h-[78px] w-full items-center justify-center gap-3 rounded-[26px] text-[24px] font-black tracking-tight text-[#0B0B10] shadow-[0_24px_50px_-18px_rgba(169,139,255,0.85),inset_0_-4px_0_rgba(0,0,0,0.16)] disabled:opacity-90"
+              style={{ background: `linear-gradient(180deg, #C4AEFF 0%, ${ACCENT} 55%, #957BF0 100%)` }}>
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#0B0B10]">
+                {loading ? <Loader2 size={22} className="animate-spin text-[#A98BFF]" /> : <RotateCcw size={22} strokeWidth={2.6} className="text-[#A98BFF]" />}
+              </span>
+              {loading ? 'Bir lahza…' : 'Yana o‘ynash'}
+            </Motion.button>
           </div>
+          <button type="button" onClick={onHub}
+            className="mx-auto mt-2 flex h-12 items-center gap-2 rounded-full px-5 text-[15px] font-bold text-white/50 transition hover:bg-white/[0.06] hover:text-white/80">
+            <LogOut size={17} /> Chiqish
+          </button>
         </div>
       </div>
-
-      {createPortal(<AnimatePresence>
-        {drill && (
-          <Motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm">
-            <Motion.div initial={{ scale: 0.95, y: 10 }} animate={{ scale: 1, y: 0 }}
-              className="w-full max-w-[400px] rounded-[28px] border border-white/[0.08] bg-[#111118] p-5 text-center shadow-2xl lg:max-w-[460px] lg:p-7">
-              <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#A98BFF]">Tuzat · {Math.min(drill.i + 1, drill.queue.length)} / {drill.queue.length}</p>
-              {drill.state === 'done' ? (
-                <>
-                  <p className="mt-2 text-2xl font-black">{fixes ? `${fixes} ta so‘z tuzatildi!` : 'Keyingi safar albatta!'}</p>
-                  <p className="mt-1 text-[14px] font-medium text-white/55">{fixes ? `+${fixes * COINS.fix} tanga. Bu so‘zlar ertaga yana chiqadi.` : 'So‘zlar keyingi o‘yinda yana chiqadi.'}</p>
-                  <button type="button" onClick={() => setDrill(null)} className="mt-5 h-12 w-full rounded-2xl font-black text-[#0B0B10]" style={{ background: ACCENT }}>Tayyor</button>
-                </>
-              ) : drillRow && (
-                <>
-                  <div className="mt-4 flex flex-col items-center gap-3">
-                    {drillRow.o.picture ? <Picture name={drillRow.o.picture} size={92} /> : null}
-                    <WordLine text={drillRow.o.text} words={drill.words} className="text-[32px] lg:text-[38px]" />
-                    {drillRow.o.uz && <p className="text-[15px] font-medium text-white/50">{drillRow.o.uz}</p>}
-                  </div>
-                  <div className="mt-4 text-left">
-                    {drill.state === 'intro' && <p className="flex items-center justify-center gap-2 text-[15px] font-semibold text-white/60"><Volume2 size={17} className="animate-pulse text-[#A98BFF]" /> Tinglang…</p>}
-                    {drill.state === 'listen' && <MicRow listening={speech.listening} busy={speech.busy} interim={speech.interim} level={speech.level} serverMode={speech.mode === 'server'} idleText="Ayting!" />}
-                    {(drill.state === 'ok' || drill.state === 'miss') && (
-                      <p className={`text-center text-[16px] font-bold ${drill.state === 'ok' ? 'text-emerald-300' : 'text-rose-200'}`}>
-                        {drill.state === 'ok' ? `Zo‘r! +${COINS.fix} tanga` : drill.heard ? `Toby eshitdi: «${drill.heard}»` : 'Eshitilmadi'}
-                      </p>
-                    )}
-                  </div>
-                  {(drill.state === 'ok' || drill.state === 'miss') && (
-                    <div className="mt-5 grid grid-cols-2 gap-2">
-                      {drill.state === 'miss'
-                        ? <button type="button" onClick={() => setDrill(d => ({ ...d, state: 'intro' }))} className="h-12 rounded-2xl bg-white/[0.08] font-bold">Yana</button>
-                        : <span />}
-                      <button type="button" onClick={drillNext} className="h-12 rounded-2xl font-black text-[#0B0B10]" style={{ background: ACCENT }}>Keyingisi</button>
-                    </div>
-                  )}
-                  <button type="button" onClick={() => { stopVoice(); speech.stop({ discard: true }); setDrill(null) }} className="mt-3 h-10 rounded-full px-4 text-sm font-semibold text-white/50 hover:bg-white/[0.05]">Yopish</button>
-                </>
-              )}
-            </Motion.div>
-          </Motion.div>
-        )}
-      </AnimatePresence>, document.body)}
     </div>
   )
 }

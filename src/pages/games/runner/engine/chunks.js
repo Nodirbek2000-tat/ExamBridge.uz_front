@@ -10,7 +10,8 @@
  *   - from every lane there is a way through at the level's top speed with a 0.35 s reaction
  *   - `move` (oncoming carriage) sits at 30–36 m: it starts rolling when Toby is 60 m away and
  *     meets him ≈ 15–20 m before its mark, in a lane kept free for it
- * d: difficulty 1 (A1) … 5 (C1). Biomes only change how the shapes look (three/obstacles.js).
+ * d: difficulty 1 (A1) … 5 (C1); the track picks harder ones further along the run (levels.js D).
+ * Biomes only change how the shapes look (three/obstacles.js).
  */
 
 const R = true   // a front ramp
@@ -69,7 +70,7 @@ export const CHUNKS = [
   { id: 'double-oncoming', d: 5, items: [['move', 0, 34], ['move', 2, 36], ['low', 1, 20]], coins: [[1, 6, 34]], moving: true },
 ]
 
-/* the first stretch of a run and the run-up to a Bekat: nothing in the way */
+/* the first stretch of a run, a word gate's run-up and a new place's transition chunk: nothing in the way */
 export const CLEAR = { id: 'clear', d: 0, items: [], coins: [[1, 8, 32]] }
 export const CHUNK_BY_ID = Object.fromEntries(CHUNKS.map(c => [c.id, c]))
 export const OBSTACLE_SPAN = [6, 36]

@@ -9,19 +9,24 @@
  *                                                             ice-cream cart · a toy microvan
  *   train / move — a carriage (its front ramp leads onto the roof) / an oncoming one: metro carriages,
  *                  trams outside
- * The colliders never change (engine/physics.js SHAPES); only the dress does.
+ * The colliders never change (engine/physics.js SHAPES); only the dress does. The models bake ambient
+ * occlusion into their vertex colours once per page (geometry.cachedGeometry); drawn as far ahead as
+ * biomes.viewRange says (90 m at quality 0).
  */
 import { CanvasTexture, MeshBasicMaterial, PlaneGeometry, SRGBColorSpace } from 'three'
 import { InstancedBatch, atlasCellMaterial } from '../../../../games/three/instancing'
 import { ModelBuilder } from '../../../../games/three/primitives'
+import { cachedGeometry } from '../../../../games/three/geometry'
 import { vertexMaterial } from '../../../../games/three/materials'
 import { makeCanvas } from '../../../../games/three/textures'
 import { BIOMES } from '../engine/track.js'
 import { LANE_X } from '../engine/physics.js'
-import { biomeIndexAt } from './biomes'
+import { DRAW_FAR, biomeIndexAt, viewRange, warmTextures } from './biomes'
 
 const BACK = 12
-const AHEAD = 130
+const AO = { strength: 0.35 }
+const built = (m, crease) => m.parts.build({ crease, ao: AO })
+const model = (key, make) => cachedGeometry(`runner:obstacle:${key}`, make)
 
 /* ── low (jump) ─────────────────────────────────────────────────────────── */
 
@@ -36,7 +41,7 @@ function turnstileGeometry() {
   m.box(2.2, 0.2, 0.12, { at: [0, 0.78, 0], color: '#F5B14C' })
   for (let i = 0; i < 5; i++) m.box(0.2, 0.205, 0.125, { at: [-0.88 + i * 0.44, 0.78, 0], rot: [0, 0, 0.5], color: '#16161D' })
   m.box(2.1, 0.08, 0.08, { at: [0, 0.4, 0], color: '#F6EBD9' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 function cartGeometry() {
@@ -50,7 +55,7 @@ function cartGeometry() {
   }
   for (const x of [-0.4, 0.4]) m.box(0.05, 0.05, 0.9, { at: [x, 0.62, 0.65], color: '#8a5d31' })
   for (let i = 0; i < 4; i++) m.sphere(0.17, { seg: 9, at: [-0.6 + i * 0.4, 0.78, 0], scale: [1.25, 0.82, 0.9], color: i % 2 ? '#E8C35A' : '#7fa64a' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 function benchLowGeometry() {
@@ -61,7 +66,7 @@ function benchLowGeometry() {
   }
   for (let i = 0; i < 3; i++) m.box(2.05, 0.05, 0.12, { at: [0, 0.47, -0.14 + i * 0.14], color: '#b07a4a' })
   for (let i = 0; i < 2; i++) m.box(2.05, 0.11, 0.05, { at: [0, 0.66 + i * 0.16, 0.22], color: '#b07a4a' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 function roadBarrierGeometry() {
@@ -74,7 +79,7 @@ function roadBarrierGeometry() {
   m.box(2.1, 0.06, 0.06, { at: [0, 0.32, 0], color: '#ffffff' })
   m.sphere(0.07, { seg: 8, at: [-0.95, 0.94, 0], color: '#ffb347' })
   m.sphere(0.07, { seg: 8, at: [0.95, 0.94, 0], color: '#ffb347' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 /* ── high (roll) ────────────────────────────────────────────────────────── */
@@ -87,7 +92,7 @@ function signFrameGeometry() {
   m.box(2.26, 0.08, 0.14, { at: [0, 0.88, 0], color: '#F6EBD9' })
   m.box(2.26, 0.08, 0.14, { at: [0, 1.96, 0], color: '#F6EBD9' })
   for (const x of [-0.7, 0.7]) m.box(0.04, 0.95, 0.04, { at: [x, 2.45, 0], color: '#9aa3b2' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 /* one board per biome, stacked: DIQQAT! + a "roll" arrow */
@@ -147,7 +152,7 @@ function cratesGeometry(fruit = false) {
     m.sphere(0.34, { seg: 12, at: [0.0, 2.32, 0.1], scale: [1, 0.9, 1.2], color: '#2f6b3a' })
     for (let k = 0; k < 5; k++) m.sphere(0.12, { seg: 7, at: [-0.82 + k * 0.4, 1.05, 0.62], color: k % 2 ? '#C8323F' : '#F2A23A' })
   }
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 function iceCreamGeometry() {
@@ -165,7 +170,7 @@ function iceCreamGeometry() {
   // a big cone on the front
   m.cone(0.2, 0.5, { seg: 10, at: [0, 0.75, 0.74], rot: [Math.PI, 0, 0], color: '#E0A85E' })
   m.sphere(0.2, { seg: 10, at: [0, 1.06, 0.74], color: '#F7A8C0' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 function microvanGeometry() {
@@ -181,7 +186,7 @@ function microvanGeometry() {
   }
   m.box(1.4, 0.1, 0.06, { at: [0, 0.55, 0.86], color: '#2d3240' })
   m.box(0.5, 0.06, 0.04, { at: [0, 1.06, 0.88], color: '#ffffff' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 /* ── carriages ──────────────────────────────────────────────────────────── */
@@ -208,7 +213,7 @@ function carriageGeometry({ body, band, lit, roof = '#c9ced6', stripe = '#2BB3C0
   for (const x of [-0.8, 0.8]) m.box(0.34, 0.2, 0.06, { at: [x, 1.05, 0.03], color: lit })
   m.box(1.0, 0.32, 0.06, { at: [0, 3.0, 0.02], color: '#F6EBD9' })
   for (const z of [-2.2, -L + 2.2]) for (const x of [-0.75, 0.75]) m.cyl(0.32, 0.32, 0.2, { seg: 10, at: [x, 0.32, z], rot: [0, 0, Math.PI / 2], color: '#16161D' })
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 /* the front ramp: from the ground at local z = +6 up to the roof (3.4 m) at z = 0 */
@@ -224,32 +229,38 @@ function rampGeometry() {
     const k = i / 6
     m.box(2.2, 0.05, 0.22, { at: [0, H * (1 - k) + 0.03, L * k], rot: [Math.atan2(H, L), 0, 0], color: i % 2 ? '#F5B14C' : '#16161D' })
   }
-  return m.build({ crease: 30 })
+  return built(m, 30)
 }
 
 export class ObstacleView {
-  constructor(stage) {
+  /* opts: { quality, drawDistance } (see biomes.viewRange) */
+  constructor(stage, opts = {}) {
+    this.stage = stage
+    this.opts = opts
+    this.view = { q: 1, ahead: DRAW_FAR }
     const mat = vertexMaterial({ roughness: 0.72 })
     const opt = { castShadow: true, receiveShadow: true }
-    const B = (geo, n) => new InstancedBatch(geo, mat, n, opt)
+    const B = (key, make, n) => new InstancedBatch(model(key, make), mat, n, opt)
     // per biome (BIOMES order: metro, bozor, xiyobon, shahar)
-    this.low = [B(turnstileGeometry(), 40), B(cartGeometry(), 40), B(benchLowGeometry(), 40), B(roadBarrierGeometry(), 40)]
-    this.wall = [B(cratesGeometry(false), 28), B(cratesGeometry(true), 28), B(iceCreamGeometry(), 28), B(microvanGeometry(), 28)]
-    this.high = B(signFrameGeometry(), 32)
+    this.low = [B('turnstile', turnstileGeometry, 40), B('cart', cartGeometry, 40), B('bench', benchLowGeometry, 40), B('barrier', roadBarrierGeometry, 40)]
+    this.wall = [B('crates', () => cratesGeometry(false), 28), B('fruit', () => cratesGeometry(true), 28), B('icecream', iceCreamGeometry, 28), B('microvan', microvanGeometry, 28)]
+    this.high = B('sign', signFrameGeometry, 32)
     this.highText = new InstancedBatch(new PlaneGeometry(2.08, 0.92), atlasCellMaterial(new MeshBasicMaterial({ map: signTexture(), toneMapped: false })), 32, { cells: true })
-    const metro = carriageGeometry({ body: '#2E5AAC', band: '#F6EBD9', lit: '#fff3c4' })
-    const tram = carriageGeometry({ body: '#F6EBD9', band: '#2E5AAC', lit: '#fff3c4', stripe: '#2BB3C0', tram: true })
-    this.train = [B(metro, 20), B(tram, 20)]
-    this.move = [B(carriageGeometry({ body: '#D94A5A', band: '#F5B14C', lit: '#ffffff', stripe: '#F6EBD9' }), 6),
-      B(carriageGeometry({ body: '#F5B14C', band: '#D94A5A', lit: '#ffffff', stripe: '#D94A5A', tram: true }), 6)]
-    this.ramp = B(rampGeometry(), 16)
+    const metro = () => carriageGeometry({ body: '#2E5AAC', band: '#F6EBD9', lit: '#fff3c4' })
+    const tram = () => carriageGeometry({ body: '#F6EBD9', band: '#2E5AAC', lit: '#fff3c4', stripe: '#2BB3C0', tram: true })
+    this.train = [B('carriage', metro, 20), B('tram', tram, 20)]
+    this.move = [B('oncoming', () => carriageGeometry({ body: '#D94A5A', band: '#F5B14C', lit: '#ffffff', stripe: '#F6EBD9' }), 6),
+      B('oncomingTram', () => carriageGeometry({ body: '#F5B14C', band: '#D94A5A', lit: '#ffffff', stripe: '#D94A5A', tram: true }), 6)]
+    this.ramp = B('ramp', rampGeometry, 16)
     this.all = [...this.low, ...this.wall, this.high, this.highText, ...this.train, ...this.move, this.ramp]
     for (const b of this.all) stage.scene.add(b)
+    warmTextures(stage, [this.highText.material])
   }
 
   update(game) {
     const dist = game.dist
     const track = game.track
+    const AHEAD = viewRange(this.stage, this.opts, this.view).ahead - 2
     for (const b of this.all) b.begin()
     for (const o of game.obstacles) {
       const zFront = -(o.z - dist)

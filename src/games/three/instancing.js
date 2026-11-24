@@ -6,8 +6,10 @@
  *
  * { cells: true } adds a per-instance atlas cell (u0, v0, su, sv) for textures that
  * hold many pictures (signs, billboards) — use atlasCellMaterial() on the material.
+ * variedColors(base, n) makes a small palette for per-instance colour variation (opt-in).
  */
 import { Color, DynamicDrawUsage, Euler, InstancedBufferAttribute, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three'
+import { seeded } from './random'
 
 const _m = new Matrix4()
 const _p = new Vector3()
@@ -22,6 +24,27 @@ export function colorOf(css) {
   let c = parsed.get(css)
   if (!c) { c = new Color(css); parsed.set(css, c) }
   return c
+}
+
+/*
+ * Opt-in per-instance colour variation: n colours around `base` (jittered in hue / saturation / lightness),
+ * made once. Pick one per stable slot — pal[Math.floor(hash(k) * pal.length)] — and pass it to add() on a
+ * { colors: true } batch: the instance colour multiplies the vertex colours, so near-white bases tint.
+ */
+export function variedColors(base = '#ffffff', n = 8, { h = 0.03, s = 0.1, l = 0.08 } = {}, seed = 1) {
+  const rnd = seeded(seed)
+  const hsl = { h: 0, s: 0, l: 0 }
+  new Color(base).getHSL(hsl)
+  const out = []
+  for (let i = 0; i < n; i++) {
+    const c = new Color().setHSL(
+      (hsl.h + (rnd() - 0.5) * 2 * h + 1) % 1,
+      Math.max(0, Math.min(1, hsl.s + (rnd() - 0.5) * 2 * s)),
+      Math.max(0, Math.min(1, hsl.l + (rnd() - 0.5) * 2 * l)),
+    )
+    out.push(c)
+  }
+  return out
 }
 
 export class InstancedBatch extends InstancedMesh {

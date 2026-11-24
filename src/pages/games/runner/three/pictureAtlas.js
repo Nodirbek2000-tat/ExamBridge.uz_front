@@ -1,7 +1,7 @@
 /*
  * TOBY RUN — the picture atlas (RUNNER_PLAN §B9.1 pictureAtlas.js): Toby's Day ItemArt SVGs rasterised
- * into one 1024² texture, 16 cells of 256 px, least-recently-used cells reused. The balloon, the arch
- * crest and Listen mode's balloons show the item's drawn picture from here.
+ * into one 1024² texture, 16 cells of 256 px, least-recently-used cells reused. A word gate's board and a
+ * Listen gate's three doors show the item's drawn picture from here.
  *
  *   const atlas = new PictureAtlas()
  *   atlas.want(['ticket', 'bus'])     queue pictures (drawn one at a time, a few ms each, ≥ 2 s before needed)
@@ -56,7 +56,7 @@ export class PictureAtlas {
     for (const n of names) this.wantOne(n)
   }
 
-  /* one picture (called every frame by the balloon, arch and Listen balloons: no allocation once known) */
+  /* one picture (called every frame by the gates' boards and doors: no allocation once known) */
   wantOne(n) {
     if (!n || this.slots.has(n) || this.queue.includes(n) || !hasPicture({ picture: n })) return
     this.queue.push(n)

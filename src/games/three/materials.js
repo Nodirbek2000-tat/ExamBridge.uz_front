@@ -49,10 +49,30 @@ export const lampMaterial = (glow = '#fff3dc', lens = '#dfe5ec') => new MeshStan
   color: lens, emissive: glow, emissiveIntensity: 0.2, metalness: 0.2, roughness: 0.12, toneMapped: false,
 })
 
-/* Unlit additive glow (headlight cones, neon, flames, light pools). */
-export const glowMaterial = (color = '#ffffff', map = null, opacity = 1) => new MeshBasicMaterial({
-  color, map, transparent: true, opacity, depthWrite: false, blending: AdditiveBlending, fog: true, toneMapped: false,
-})
+/*
+ * Unlit additive glow (headlight cones, neon, flames, light pools).
+ * Opt-in { fogFade: true }: far away the glow fades out instead of turning into the fog colour (with
+ * additive blending a coloured fog would add itself to the scene as a bright haze around every glow).
+ */
+export const glowMaterial = (color = '#ffffff', map = null, opacity = 1, { fogFade = false } = {}) => {
+  const m = new MeshBasicMaterial({
+    color, map, transparent: true, opacity, depthWrite: false, blending: AdditiveBlending, fog: true, toneMapped: false,
+  })
+  if (fogFade) {
+    m.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', `#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+  #else
+    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+  #endif
+  gl_FragColor.rgb *= 1.0 - fogFactor;
+#endif`)
+    }
+    m.customProgramCacheKey = () => 'glow-fog-fade'
+  }
+  return m
+}
 
 /* A dark matte stand-in: locked cars in the garage show only their silhouette. */
 export const silhouetteMaterial = () => new MeshStandardMaterial({ color: '#050507', metalness: 0.3, roughness: 0.55, side: DoubleSide })

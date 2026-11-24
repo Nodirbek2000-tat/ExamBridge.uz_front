@@ -1,13 +1,23 @@
 /*
  * TOBY RUN in 3D (RUNNER_PLAN §B9.2): one Stage, the light presets blended per biome, the chase camera,
- * the runner (Toby, or Lola / Bek) on the equipped carpet, the track, the world (biomes, skyline,
- * Bekat set), obstacles, coins and pickups, the balloon, Shovqin, effects and the item pictures. Each
- * frame it advances the engine (the game's own clock) and mirrors the engine's world into the scene —
- * the engine stays the single source of truth.
+ * the runner (Toby, or Lola / Bek) on the equipped carpet, the track, the world (four places, the
+ * transition props between them, the skyline), obstacles, coins and pickups, the word gates, Shovqin,
+ * effects and the item pictures. Each frame it advances the engine (the game's own clock) and mirrors the
+ * engine's world into the scene — the engine stays the single source of truth. Toby never leaves the
+ * ground for speaking and the world never stops except on a crash, so there is one camera: behind him
+ * (and a slow orbit in front of him on the start screen's attract scene).
  *
  *   const scene = createRunnerScene(canvas, { gameRef, reduced, autoQuality, onFallback, attract })   // null without WebGL
  *   scene.dispose()
- * window.__rnStats = { fps, calls, triangles, quality, mode, cpu, step } (tests).
+ * window.__rnStats = { fps, calls, triangles, quality, mode, cpu, step, dpr, aa, draw (m drawn ahead) } (tests).
+ * window.__rnTone = 'aces' before the scene is made: the old tone mapping, to compare.
+ *
+ * Quality (stage.js opt-ins, runner only): phones / touch screens start at 1 (no real shadows; Toby's blob
+ * stays), desktops at 2; two slow seconds (< 45 fps) → one step down; 10 s at ≥ 58 fps → one step back up,
+ * once per run and never back to shadows (that would recompile every material mid-run); paused, hidden or
+ * Telegram-in-the-background frames are not measured. MSAA is off at a pixel ratio ≥ 1.5 (fixed at creation).
+ * At quality 0 the world is 90 m deep: stage.drawDist (null above 0) is what the views read (biomes.viewRange
+ * eases a change in), and World caps the fog 10 m past it so the cut never shows.
  *
  * Track position s ↔ world z: Toby stays at z = 0, the world streams toward +z (z = −(s − dist)).
  */
@@ -23,7 +33,6 @@ import { TrackView } from './track3d'
 import { World } from './world'
 import { ObstacleView } from './obstacles'
 import { PickupView } from './pickups'
-import { Balloon } from './balloon'
 import { Shovqin } from './shovqin'
 import { Fx } from './fx'
 import { PictureAtlas } from './pictureAtlas'
@@ -35,10 +44,18 @@ const smooth = (t) => t * t * (3 - 2 * t)
 const TUNNEL = new Color('#8a6d4a')
 const GILAM_GLOW = new Color('#F5B14C')
 const NO_GLOW = new Color('#000000')
-// while riding: back and up, looking a little upward so Toby and his balloon sit mid-frame under the card
-const RIDE_FRAME = { back: 8.4, up: 2.5, ahead: 10, lookUp: 3.7 }
-// phones (portrait): the card sits at the bottom, so Toby and the balloon ride in the upper half
-const RIDE_FRAME_P = { back: 9.0, up: 2.6, ahead: 10, lookUp: 3.0 }
+// the chase camera: close enough that Toby is big on a phone, high enough to see over him
+const FRAME_P = { back: 4.4, up: 2.45, ahead: 9, lookUp: 0.8, fov: 62 }
+const FRAME_L = { back: 4.8, up: 2.3, ahead: 9, lookUp: 0.95, fov: 55 }
+const FOV_KICK = 6               // degrees more at the top speed (game.speedFrac = 1); + 2 under a magnet
+const CAM_BOB = 0.05             // m peak to peak, in step with Toby's footfalls
+const BANK = 0.2                 // rad: Toby leans into a lane change
+// Khronos PBR Neutral keeps the saturated colours ACES washes out, but is darker in the mid-tones at the
+// same exposure: the draw gets a lift (one knob, here)
+const TONE = 'neutral'
+const NEUTRAL_LIFT = 1.2
+const DRAW_DIST = [90]           // m of world at quality 0 (stage.drawDist); the other levels keep the views' own
+const LAND_DUST = [-0.22, 0.22]  // m: a landing kicks up a puff by each foot
 const _side = new Vector3()
 const _look = new Vector3()
 
@@ -62,8 +79,13 @@ class RunnerScene {
     this.reduced = reduced
     this.attract = attract
     const phone = Math.min(window.innerWidth, window.innerHeight) < 600
+    const touch = !!window.matchMedia?.('(pointer: coarse)')?.matches
+    const tone = window.__rnTone === 'aces' ? 'aces' : TONE
     const stage = createStage(canvas, {
       shadows: true, dprCap: phone ? 1.5 : 1.75, minFps: 45, autoQuality, exposure: 1,
+      quality: phone || touch ? 1 : 2,
+      antialias: 'auto', toneMapping: tone, exposureScale: tone === 'neutral' ? NEUTRAL_LIFT : 1,
+      stepUp: { fps: 58, after: 10, times: 1 }, idleReset: true, drawDist: DRAW_DIST,
       onFrame: (dt) => this.frame(dt),
       onFallback: (why) => onFallback?.(why),
     })
@@ -72,33 +94,27 @@ class RunnerScene {
     this.stage = stage
     stage.useRoomEnvironment(0.55)
     this.env = new Environment(stage, { shadows: true, shadowSize: 1024, shadowBox: 12 })
-    this.rig = new ChaseCamera({
-      portrait: { back: 5.2, up: 2.6, ahead: 9, lookUp: 0.75, fov: 62 },
-      landscape: { back: 5.6, up: 2.4, ahead: 9, lookUp: 0.9, fov: 55 },
-      near: 0.2, far: 420, stiffness: 7,
-    })
+    this.rig = new ChaseCamera({ portrait: FRAME_P, landscape: FRAME_L, near: 0.2, far: 420, stiffness: 7 })
     stage.setCamera(this.rig.camera)
-    this.base = { ...this.rig.frame }
-    stage.handlers.onResize = (w, h) => { this.rig.resize(w, h); this.base = { ...this.rig.frame } }
+    stage.handlers.onResize = (w, h) => this.rig.resize(w, h)
     this.rig.resize(stage.size.w, stage.size.h)
-    this.base = { ...this.rig.frame }
 
     const game0 = gameRef.current
     this.kit = new SceneKit()
     stage.track(this.kit)
     this.track = new TrackView(stage, this.kit)
-    this.world = new World(stage, this.kit)
+    // (quality and draw distance: the views read stage.quality / stage.drawDist themselves, see biomes.viewRange)
+    this.world = new World(stage, this.kit, { reduced })
     this.obstacles = new ObstacleView(stage)
     this.pickups = new PickupView(stage)
-    this.balloon = new Balloon(stage)
     this.shovqin = new Shovqin(stage)
     this.fx = new Fx(stage, { reduced })
-    // the item pictures (balloon face, arch crest, Listen balloons): one batch over the picture atlas
+    // the item pictures (a gate's board, a Listen gate's three doors): one batch over the picture atlas
     this.atlas = new PictureAtlas(stage.renderer)
     stage.track(this.atlas)
     this.pics = new InstancedBatch(new PlaneGeometry(1, 1), atlasCellMaterial(new MeshBasicMaterial({
       map: this.atlas.texture, transparent: true, depthWrite: false, toneMapped: false,
-    })), 8, { cells: true })
+    })), 12, { cells: true })
     this.pics.renderOrder = 4
     stage.scene.add(this.pics)
 
@@ -120,16 +136,19 @@ class RunnerScene {
 
     this.view = { blend: { dark: 0, dt: 0, tint: TUNNEL }, target: { x: 0, y: 0, z: 0, lean: 0 }, cam: { shake: 0, fovKick: 0, follow: 0.55 } }
     this.mix = { a: 'metro', b: 'metro', k: 0 }
-    this.prev = { x: 0, rideK: 0, sideK: 0, orbit: 0 }
+    this.prev = { x: 0, orbit: 0 }
     this.statT = 0
     this.wantT = 0
     this.cpu = 0
     this.stepMs = 0
     this.outfit = null
-    this.tobyArgs = { state: 'idle', t: 0, speed: 0 }       // reused every frame
+    this.tobyArgs = { state: 'idle', t: 0, speed: 0, vy: 0, cheer: 0, bank: 0 }       // reused every frame
+    // dust: what Toby's motion counters were last frame (a new footfall / landing → an fx 'dust' burst)
+    this.dustSeen = { steps: this.toby.motion.steps, lands: this.toby.motion.lands }
+    this.game = null
     if (window.__rnQuality != null) stage.setQuality(window.__rnQuality)
     if (window.__rnDebug) window.__rnScene = this
-    // every program now (in parallel where the GPU allows), so the first balloon, pop, picture or crash
+    // every program now (in parallel where the GPU allows), so the first gate, confetti, picture or crash
     // never stalls a frame on the shader compiler
     stage.precompile(3000)
     stage.start()
@@ -138,6 +157,7 @@ class RunnerScene {
   frame(dt) {
     const game = this.gameRef.current
     if (!game) return false
+    if (game !== this.game) { this.game = game; this.stage.resetStepUp() }      // a new run: one step up again
     const t0 = performance.now()
     game.step(dt)
     const t1 = performance.now()
@@ -149,10 +169,12 @@ class RunnerScene {
     this.statT += dt
     if (this.statT > 0.5) {
       this.statT = 0
-      const s = this.stage.stats
+      const st = this.stage
+      const s = st.stats
       window.__rnStats = {
         fps: s.fps, calls: s.calls, triangles: s.triangles, quality: s.quality, mode: '3d',
         cpu: Math.round(this.cpu * 100) / 100, step: Math.round(this.stepMs * 100) / 100,
+        dpr: st.dpr, aa: st.antialias, draw: Math.round(this.world.view.ahead),     // m drawn ahead now (eased)
       }
     }
     return true
@@ -165,7 +187,11 @@ class RunnerScene {
     const names = []
     if (d.reserved?.picture) names.push(d.reserved.picture)
     for (const it of d.deck.peek(4)) if (it.picture) names.push(it.picture)
-    for (const c of game.choices) if (c.picture) names.push(c.picture)
+    // a Listen gate's three doors carry their choices' pictures
+    for (const g of game.gates) {
+      if (g.used || !g.options) continue
+      for (const o of g.options) if (o?.picture) names.push(o.picture)
+    }
     this.atlas.want(names)
   }
 
@@ -174,7 +200,7 @@ class RunnerScene {
     const V = this.view
     const P = this.prev
 
-    // light and air: the biome under Toby, the next one blending in before the switch past a Bekat
+    // light and air: the place under Toby, the next one blending in around the cut (biomes.biomeBlend)
     const mix = biomeBlend(game, this.mix)
     const A = BIOME_LOOK[mix.a]
     const B = BIOME_LOOK[mix.b]
@@ -184,6 +210,7 @@ class RunnerScene {
     // night: a soft cool fill so Toby and the obstacles stay readable (the preset's moonlight is dim)
     const fill = A.lift + (B.lift - A.lift) * smooth(mix.k)
     if (fill > 0) this.env.hemi.intensity = Math.max(this.env.hemi.intensity, fill)
+    // (world.update caps the fog this blend just set to what is drawn: quality 0 draws 90 m, eased in)
 
     // the runner and the carpet
     if (this.outfit !== (game.outfit || '')) { this.outfit = game.outfit || ''; this.toby.setOutfit(this.outfit) }
@@ -194,9 +221,16 @@ class RunnerScene {
     const onCarpet = this.syncCarpet(game, p, ground)
     this.toby.root.position.set(p.x, p.y + onCarpet, 0)
     const ta = this.tobyArgs
-    ta.state = game.status === 'ready' ? 'idle' : p.state
+    const atStart = game.status === 'ready'
+    ta.state = atStart ? 'idle' : p.state
+    ta.cheer = atStart ? 0 : this.cheering(game)
+    // the world never stops for a cheer: on the run he cheers running
+    if (ta.state === 'cheer' && (game.phase === 'run' || game.phase === 'resume')) { ta.state = 'run'; ta.cheer = 1 }
     ta.t = p.t
     ta.speed = game.speed
+    ta.vy = p.vy || 0
+    // leaning into a lane change (into the side he moves to), on top of the yaw above
+    ta.bank = clamp(-vx * 0.01, -BANK, BANK) * (this.reduced ? 0.5 : 1)
     this.toby.update(dt, ta)
     const shield = p.shield > 0
     this.blob.position.set(p.x, ground + 0.02, 0.05)
@@ -205,45 +239,29 @@ class RunnerScene {
     this.blob.scale.set(bs, bs * 0.75, 1)
     this.blob.material.opacity = 1 - lift / 7
 
-    // camera: behind Toby; higher and further back while riding; to the side at a Bekat; orbit before the start
-    const riding = game.phase === 'ride' ? 1 : 0
-    P.rideK += (riding - P.rideK) * (1 - Math.exp(-3 * dt))
-    const station = game.phase === 'station' || game.phase === 'brake' ? 1 : 0
-    P.sideK += (station - P.sideK) * (1 - Math.exp(-(station ? 2.6 : 3.5) * dt))
-    const f = this.rig.frame
-    const b = this.base
-    const k = smooth(clamp(P.rideK))
-    const R = this.rig.camera.aspect < 0.8 ? RIDE_FRAME_P : RIDE_FRAME
-    f.back = b.back + (R.back - b.back) * k
-    f.up = b.up + (R.up - b.up) * k
-    f.ahead = b.ahead + (R.ahead - b.ahead) * k
-    f.lookUp = b.lookUp + (R.lookUp - b.lookUp) * k
+    // camera: behind Toby (the rig's framing for the aspect ratio); an orbit in front of him before the start
     const T = V.target
     T.x = p.x
     T.y = p.y
     T.lean = this.reduced ? 0 : clamp(-vx * 0.004, -0.04, 0.04)
     const hitAgo = game.clock - game.fx.hitT
     V.cam.shake = !this.reduced && hitAgo >= 0 && hitAgo < 0.35 ? 1 - hitAgo / 0.35 : 0
-    V.cam.fovKick = this.reduced ? 0 : game.powers.magnet > game.clock ? 2 : 0
+    // the field of view opens with the speed (0 at the start speed, FOV_KICK at the top; back in a crash)
+    V.cam.fovKick = this.reduced ? 0 : (game.speedFrac || 0) * FOV_KICK + (game.powers.magnet > game.clock ? 2 : 0)
     this.rig.update(dt, T, V.cam)
     const cam = this.rig.camera
-    if (game.status === 'ready' || P.sideK > 0.001) {
+    // a small bob in step with his footfalls (the rig places the camera afresh every frame)
+    const gait = this.toby.motion
+    if (!this.reduced && game.status === 'running' && gait.run > 0.01 && (game.phase === 'run' || game.phase === 'resume')) {
+      cam.position.y += (gait.bob / 0.06 - 0.5) * CAM_BOB * gait.run
+    }
+    if (game.status === 'ready') {
+      // attract mode: a slow swing in front of Toby (a three-quarter view of his face)
       P.orbit += dt * (this.reduced ? 0.05 : 0.16)
-      const ready = game.status === 'ready'
-      if (ready) {
-        // attract mode: a slow swing in front of Toby (a three-quarter view of his face)
-        const a = 0.95 + Math.sin(P.orbit) * 0.5
-        _side.set(p.x + Math.sin(a) * 4.7, 1.8, -Math.cos(a) * 4.7)
-        _look.set(p.x - 0.55, 0.85, -0.9)
-      } else {
-        // the Bekat: from the far side of the tracks, Toby in profile with the platform behind him
-        // (phones: Toby higher in the frame — the panel takes the bottom)
-        const tall = this.rig.camera.aspect < 0.8
-        _side.set(Math.max(-5.7, p.x - 5.2), tall ? 1.9 : 2.2, tall ? -0.5 : 0.7)
-        _look.set(p.x + 1.3, tall ? 0.45 : 1.0, tall ? 0.15 : 1.9)
-      }
-      const sk = ready ? 1 : smooth(clamp(P.sideK))
-      cam.position.lerp(_side, sk)
+      const a = 0.95 + Math.sin(P.orbit) * 0.5
+      _side.set(p.x + Math.sin(a) * 4.7, 1.8, -Math.cos(a) * 4.7)
+      _look.set(p.x - 0.55, 0.85, -0.9)
+      cam.position.copy(_side)
       cam.lookAt(_look)
     }
     T.x = p.x * 0.5
@@ -261,11 +279,47 @@ class RunnerScene {
     this.world.update(game, dt, cam, mix)
     this.obstacles.update(game, dt)
     this.pickups.update(game, dt, this.pics, this.atlas)
-    this.balloon.update(game, dt, this.pics, this.atlas)
     this.pics.end()
     this.shovqin.update(game, dt, cam)
-    this.fx.update(game, dt, this.balloon.pos)
+    this.dust(game, ground)
+    this.fx.update(game, dt)
     this.pickups.shieldAt(p, game.clock, shield)
+  }
+
+  /* paws up: a word gate just passed with its doors open, or a cheer the director stamped (cheerT) */
+  cheering(game) {
+    const p = game.player
+    if (game.clock - (p.cheerT ?? -9) < 0.9) return 1
+    const gates = game.gates
+    if (!gates) return 0
+    const d = game.dist
+    const after = Math.max(4, game.speed * 0.9)          // ≈ 0.9 s past the gate
+    for (let i = 0; i < gates.length; i++) {
+      const g = gates[i]
+      if (g.state === 'open' && d > g.s - 2 && d - g.s < after) return 1
+    }
+    return 0
+  }
+
+  /*
+   * Dust from Toby's feet through the effects' 'dust' bursts (fx.js: soft, alpha-blended, riding back with
+   * the world; none with reduced motion): a small puff at the planted foot on each footfall, a wider pair on
+   * each landing.
+   */
+  dust(game, ground) {
+    const m = this.toby.motion
+    const D = this.dustSeen
+    const p = game.player
+    const t = game.clock
+    const running = game.status === 'running'
+    if (m.steps !== D.steps) {
+      D.steps = m.steps
+      if (running && this.tobyArgs.state === 'run' && !p.air) this.fx.burst('dust', t, p.x + m.foot * 0.12, ground, -0.2)
+    }
+    if (m.lands !== D.lands) {
+      D.lands = m.lands
+      if (running) for (const sx of LAND_DUST) this.fx.burst('dust', t, p.x + sx, ground, 0)
+    }
   }
 
   /* → how far the runner stands above his track height (the carpet's thickness and hover) */
@@ -279,7 +333,7 @@ class RunnerScene {
       }
     }
     const state = game.status === 'ready' ? 'idle' : p.state
-    const hide = !key || game.phase === 'ride' || state === 'crash' || state === 'stand' || state === 'roll'
+    const hide = !key || state === 'crash' || state === 'stand' || state === 'roll'
     this.carpet.visible = !hide
     if (hide) return 0
     const t = game.clock

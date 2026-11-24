@@ -8,6 +8,7 @@
  *   env.blend('day', 'sunset', k, { dark })      // every frame; cross-fades two presets
  *   env.follow(target)                           // sky, clouds and the sun's shadow box ride with the player
  *   env.state → { night, wet, rain, snow, stars, dark }  for the game (street lights, wet road…)
+ *   addEnvPreset('my-look', { fog, fogFar, envI, … }, 'day')   a game's own preset (opt-in)
  */
 import {
   BackSide, Color, DirectionalLight, Fog, HemisphereLight, Mesh, MeshBasicMaterial, Object3D, PlaneGeometry,
@@ -76,6 +77,20 @@ export const ENV_PRESETS = {
   },
 }
 
+const CUSTOM = {}
+
+/*
+ * Opt-in: a game's own named look (its own fog, sky, light and environment-map strength), the keys it
+ * leaves out taken from `base`. Then blend(name, …) like any preset. ENV_PRESETS and its looks never
+ * change (a built-in name is ignored here).
+ */
+export function addEnvPreset(name, preset, base = 'day') {
+  if (ENV_PRESETS[name]) return name
+  CUSTOM[name] = { ...(ENV_PRESETS[base] || CUSTOM[base] || ENV_PRESETS.day), ...preset }
+  cache.delete(name)
+  return name
+}
+
 const TUNNEL_AIR = new Color(0.02, 0.02, 0.025)
 const COLOR_KEYS = ['top', 'mid', 'horizon', 'sun', 'hemiSky', 'hemiGround', 'fog', 'disc', 'clouds']
 const NUM_KEYS = ['sunI', 'elev', 'azim', 'hemiI', 'fogNear', 'fogFar', 'envI', 'exposure', 'discSize', 'glow', 'cloudA', 'night', 'wet', 'rain', 'snow', 'stars', 'moon']
@@ -85,7 +100,7 @@ const cache = new Map()
 function resolved(name) {
   let r = cache.get(name)
   if (!r) {
-    const p = ENV_PRESETS[name] || ENV_PRESETS.day
+    const p = ENV_PRESETS[name] || CUSTOM[name] || ENV_PRESETS.day
     r = { ...p }
     for (const k of COLOR_KEYS) r[k] = new Color(p[k])
     for (const k of NUM_KEYS) r[k] = p[k] || 0

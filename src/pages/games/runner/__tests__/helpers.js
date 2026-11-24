@@ -39,28 +39,38 @@ export function deckItems(offset = 0) {
 
 /*
  * Run a whole game for `seconds` of game time with the autopilot and a fake recogniser.
- * → { game, hooks, events }  events: gates passed (t), stations (dist), crashes, listens
+ * → { game, hooks, events }
+ *   events.gates    every gate Toby reached: { t, run, s, state, asked, lane, text (its word), listen, answer }
+ *   events.moments  every speaking moment: { type, start, end, gate (its s) } — end null while still on
+ *   events.crashes  crashes offered a revive · events.toasts every toast the page got
  */
 export async function simulate({ level = 'A1', seconds = 180, seed = 1, profile = {}, config = {}, listenMode = false, answer = false, dt = 1 / 60, onFrame, hooks: extra = {} } = {}) {
   const ref = { current: null }
-  const hooks = simHooks(ref, { seed, ...profile }, extra)
+  const events = { gates: [], moments: [], crashes: 0, toasts: [] }
+  const userSet = extra.set
+  const hooks = simHooks(ref, { seed, ...profile }, { ...extra, set: (p) => { if (p.toast) events.toasts.push(p.toast); userSet?.(p) } })
   const deck = new Deck(deckItems(seed), { level, seed, starter: ITEMS().slice(0, 60) })
   const game = new RunnerEngine({ level, deck, config, hooks, seed, sttMode: profile.server ? 'server' : 'browser', listenMode })
   ref.current = game
   game.auto = new Autopilot({ answer })
-  const events = { gates: [], stations: [], crashes: 0, rides: [], landings: [] }
-  const origGate = game.director.onGate.bind(game.director)
-  game.director.onGate = (g) => { events.gates.push({ t: game.clock, run: game.runT, s: g.s }); return origGate(g) }
-  const origStation = game.director.onStation.bind(game.director)
-  game.director.onStation = (st) => { events.stations.push({ t: game.clock, dist: game.dist, stop: st.stop }); return origStation(st) }
-  const origCrash = game.director.onCrash.bind(game.director)
-  game.director.onCrash = () => { events.crashes++; return origCrash() }
-  const origLand = game.land.bind(game)
-  game.land = () => { events.landings.push({ t: game.clock, dist: game.dist, shield: true }); return origLand() }
+  const d = game.director
+  const origPass = game.passGate.bind(game)
+  game.passGate = (g) => {
+    origPass(g)
+    events.gates.push({ t: game.clock, run: game.runT, s: g.s, state: g.state, asked: g.asked, lane: g.lane, text: g.item?.text || '', listen: g.listen, answer: g.answer, gate: g })
+  }
+  const origCrash = d.onCrash.bind(d)
+  d.onCrash = () => { events.crashes++; return origCrash() }
+  let cur = null
   game.start()
   const frames = Math.round(seconds / dt)
   for (let i = 0; i < frames && game.status !== 'over'; i++) {
     game.step(dt)
+    if (d.m !== cur) {
+      if (cur) events.moments[events.moments.length - 1].end = game.clock
+      cur = d.m
+      if (cur) events.moments.push({ type: cur.type, start: game.clock, end: null, gate: cur.g ? cur.g.s : null })
+    }
     if (onFrame) onFrame(game, i)
     // let promise continuations (say → open the mic) run between frames
     await null

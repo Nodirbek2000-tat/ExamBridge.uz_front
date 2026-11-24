@@ -1,13 +1,34 @@
 /*
- * TOBY RUN — the speaking moments (RUNNER_PLAN §B3): So'z shari (balloon ride), Bekat, revive by
- * voice, twister, and Listen mode. Runs on the engine's clock (pausing freezes every step).
+ * TOBY RUN — the speaking moments (RUNNER_PLAN §B3): the word gate (by voice, or Listen mode's three doors)
+ * and the revive by voice. Runs on the engine's clock (pausing freezes every step). The world never stops for a
+ * moment: Toby keeps running on the ground the whole time.
  *
  * Rules every moment keeps (§B3.1): the mic is open only inside a moment; model lines play before
  * the mic opens (awaited) and never while it is open; one continuous listen per window; an interim
  * match ends it at once; the alternatives the listen resolves with are always judged too.
+ * One moment at a time: when a gate's prompt is due while the last gate's moment still runs (a slow server
+ * verdict), that one is settled first (settle).
+ *
+ * The word gate (one every L.gap s of running; the track keeps its run-up clear):
+ *   reserve(g)   ≈ 110 m ahead: its word (g.item) — the panel shows the picture; Listen: g.options, g.answer
+ *   ask(g)       leadDist(g.item) m ahead (the read time, or the teacher's word for `hear` + the word window
+ *                [+3 s server] + 0.3 s): the card (with endsAt and the ring), then the chime and the mic.
+ *                Server speech: the world eases to ×0.7 while the window is open (slowWorld).
+ *   ok / close   +8 / +4 coins, the doors open, a coin line behind them, the Shovqin blown away, a cheer line;
+ *                Toby runs through with his arms up and a short boost. 3 first-try oks in a row → 8 s magnet.
+ *                A verdict that comes after the gate (server) still pays.
+ *   miss / skip  the doors stay shut: Toby bumps through (no crash, no coins); the teacher says the word right
+ *                after the gate; the word comes back 40–80 s later (deck.result). No echo retry.
+ *                B2–C1: the Shovqin gives chase. Two missed in a row freeze the speed steps until a pass;
+ *                three silent in a row → the mic tip and the Listen-mode offer.
+ *   Listen gate  three doors = three choices: the teacher says the word, the door Toby runs through is the answer
+ *                (choiceContact); a tap on a choice steers him into its lane (tapChoice → engine.steerTo).
+ * Every gate outcome is m: 'b' (the server scores b, s and t).
  *
  * hooks (the page adapts useSpeech / voiceTts / sfx to these):
- *   set(patch)                       React UI state (only on changes)
+ *   set(patch)                       React UI state (only on changes): card, revive, toast, hint, listenMode
+ *                                    card = { id, mode, pt, text, uz, picture, prompt, choices, options, …,
+ *                                             endsAt: engine clock (s) when Toby should reach the gate }
  *   listen(lid, ms, onInterim)       open the mic for ms; onInterim(alts) → true ends the listen
  *                                    the page calls director.listenEnded(lid, alts, error) when it ends
  *   stopListening({ discard })       finishListening() → false when nothing is listening
@@ -17,8 +38,8 @@
  */
 import { judge, tipFor } from './judge.js'
 import {
-  BEKAT_WINDOW, COINS, JUDGE_MAX, READ_TIME, RETRY_WORD, REVIVE_PHRASE, REVIVE_WORD, RIDE, SERVER_EXTRA, WRONG_HOLD,
-  X2_TIME, twisterWindow, wordWindow,
+  COINS, GATE, JUDGE_MAX, MAGNET_TIME, READ_TIME, REVIVE_PHRASE, REVIVE_WORD, SERVER_EXTRA, SHOVQIN_ON_MISS, WRONG_HOLD,
+  wordWindow,
 } from './levels.js'
 import { isPass, itemPoints } from './score.js'
 
@@ -37,9 +58,11 @@ export const INSTRUCTION = {
   opposite: 'Teskarisi?',
   synonym: 'Ma’nodoshi?',
   fill: 'Bo‘sh joyni ayting',
-  twister: 'Tez va aniq ayting!',
-  listen: 'Tinglang va to‘g‘ri sharga o‘ting',
+  listen: 'Tinglang va to‘g‘ri eshikka yuguring',
 }
+
+/* what the voice says for an item (the clips are fetched ahead) */
+const voiceLine = (it) => ({ text: it.kind === 'answer' ? it.prompt : it.text, voice: it.kind === 'word' ? 'teacher' : it.voice || 'narrator' })
 
 export class Director {
   constructor(game, { deck, level, config, hooks, listenMode = false, sttMode = 'browser', hearAlways = false, cheerVoice = 'toby' }) {
@@ -52,8 +75,7 @@ export class Director {
     this.serverMode = sttMode === 'server'
     this.hearAlways = !!hearAlways
     this.cheerVoice = cheerVoice
-    this.reserved = null           // the item of the next arch (picked when the arch comes into view)
-    this.reservedFor = null
+    this.reserved = null           // the word most recently given to a gate (the scene draws its picture ahead)
     this.m = null
     this.seq = 0
     this.lseq = 0
@@ -61,9 +83,11 @@ export class Director {
     this.points = 0
     this.passes = 0
     this.skipsInRow = 0
+    this.missesInRow = 0
     this.streak = 0
     this.clips = 0
-    this.balloons = 0
+    this.balloons = 0              // gate moments asked (the summary's stats.balloons / stats.gates)
+    this.settled = 0               // gate moments cut short by the next gate's prompt
     this.revivesUsed = 0
     this.resumeQueue = []
     this.cardState = null
@@ -73,11 +97,8 @@ export class Director {
 
   /* ── wiring ─────────────────────────────────────────────────────── */
 
-  start() {
-    if (!this.deck) return
-    // (the first arch is already on the track, right after the clear start)
-    if (this.cfg.twister !== false && !['A1', 'A2'].includes(this.level) && this.deck.twisters.length) this.game.after(50, () => this.game.track.requestToken())
-  }
+  /* (the first gate is already on the track, GATE.firstAt m in) */
+  start() {}
 
   /* speech goes to the server from now on (no recogniser, or it broke) — unless the admin switched Whisper off */
   setServerMode(on) {
@@ -112,7 +133,7 @@ export class Director {
 
   prefetch() {
     const next = this.deck.peek(2)
-    if (next.length) this.hooks.prefetch?.(next.map(it => ({ text: it.kind === 'answer' ? it.prompt : it.text, voice: it.kind === 'word' ? 'teacher' : it.voice || 'narrator' })))
+    if (next.length) this.hooks.prefetch?.(next.map(voiceLine))
   }
 
   pause() {
@@ -139,6 +160,10 @@ export class Director {
     if (this.m) this.hooks.stopListening?.({ discard: true })
     this.m = null
     this.resumeQueue = []
+    if (this.cardState) {
+      this.cardState = null
+      this.set({ card: null })
+    }
   }
 
   /* ── listening ──────────────────────────────────────────────────── */
@@ -187,8 +212,6 @@ export class Director {
 
   judgeM(m, alts, final) {
     const it = m.item
-    if (m.type === 'bekat') return judge(it, alts, { level: this.level, final, as: it.as === 'picture' ? 'word' : it.kind })
-    if (m.type === 'twister') return judge(it, alts, { level: this.level, final, as: 'twister' })
     if (m.type === 'revive') return judge(it, alts, { level: this.level, final, as: it.kind === 'word' ? 'word' : 'echo' })
     return judge(it, alts, { level: this.level, final })
   }
@@ -287,7 +310,7 @@ export class Director {
     }
   }
 
-  /* server mode, time is up: the last words may still be at Whisper — hold the balloon (≤ 6 s) */
+  /* server mode, time is up: the last words may still be at Whisper — wait for them (≤ 6 s) */
   hold(m) {
     m.phase = 'hold'
     m.holdAt = this.game.clock
@@ -310,12 +333,21 @@ export class Director {
     m.onDone?.({ ...r, v })
   }
 
+  /* the revive card's bar: how much of the mic window is left */
   barFrac() {
     const m = this.m
     if (!m) return -1
     if (m.phase === 'open') return Math.max(0, (m.deadline - this.game.clock) / m.win)
     if (m.phase === 'hold') return 0
     return -1
+  }
+
+  /* the gate card's ring: how much of the way to the gate is left (1 → 0), or −1 */
+  ringFrac() {
+    const m = this.m
+    if (!m || m.type !== 'gate' || m.g.used) return -1
+    const f = (m.g.s - this.game.dist) / m.span
+    return f < 0 ? 0 : f > 1 ? 1 : f
   }
 
   /* one outcome for the server (and the results screen) */
@@ -339,43 +371,97 @@ export class Director {
     return m.heardAt != null && m.openAt != null ? Math.max(0, Math.round((m.heardAt - m.openAt) * 1000)) : null
   }
 
-  /* ── So'z shari: the balloon ride ───────────────────────────────── */
+  /* ── the word gate ──────────────────────────────────────────────── */
 
-  /* an arch came into view: its item now, so the arch can show the picture (one arch at a time) */
-  reserve(g) {
-    if (!this.deck) return null
-    if (this.reserved && this.reservedFor && !this.reservedFor.used && this.reservedFor !== g) return null
-    if (!this.reserved) {
-      this.reserved = this.deck.nextBalloon(this.game.clock)
-      const it = this.reserved
-      if (it) this.hooks.prefetch?.([{ text: it.kind === 'answer' ? it.prompt : it.text, voice: it.kind === 'word' ? 'teacher' : it.voice || 'narrator' }])
-    }
-    this.reservedFor = g
-    return this.reserved
+  /* the world's pace while a voice gate's window is open: ×0.7 with server speech */
+  paceK() { return this.serverMode && !this.listenMode ? GATE.slowServer : 1 }
+
+  /* server speech: the world eases to ×0.7 while a gate's mic window is open (until Toby reaches the gate) */
+  slowWorld() {
+    const m = this.m
+    return !!m && this.serverMode && m.type === 'gate' && !m.listen && !m.g.used && (m.phase === 'open' || m.phase === 'hold')
   }
 
-  onGate(g) {
-    if (this.m || !this.deck) return false
-    const item = this.reserved && (!g || g.item === this.reserved) ? this.reserved : this.deck.nextBalloon(this.game.clock)
-    if (item === this.reserved) { this.reserved = null; this.reservedFor = null }
-    if (!item) return false
-    const m = this.begin('balloon', item, { listen: this.listenMode })
+  /* from a gate's prompt to the gate, metres at speed v: the read time at full speed (a `hear` word: the
+     teacher says it first), then the word window (+3 s server) + pad at the window's pace (×0.7 server);
+     a Listen gate: the teacher's word and the time to run into its door.
+     No item yet: a one-word `hear` (the track keeps this much clear before every gate) */
+  leadDist(item = null, v = this.game.baseSpeed()) {
+    const [read, talk] = this.leadParts(item)
+    return v * (read + talk * this.paceK())
+  }
+
+  /* … the same in seconds: [read, talk] */
+  leadParts(item = null) {
+    if (this.listenMode) return [GATE.listenLead, 0]
+    const hear = !item || item.pt === 'hear' || this.hearAlways
+    const read = hear ? GATE.tts + READ_TIME.hear : READ_TIME[item.pt] ?? 0.5
+    return [read, wordWindow(item?.n || 1, this.level, this.ws) + (this.serverMode ? SERVER_EXTRA : 0) + GATE.pad]
+  }
+
+  /* metres ahead a gate gets its word (so the panel can show its picture early) */
+  reserveDist() {
+    const v = this.game.baseSpeed()
+    return Math.max(GATE.reserve, this.leadDist(null, v) + v)
+  }
+
+  /* a gate came into view: its word now (the panel shows the picture; a Listen gate gets its three doors) */
+  reserve(g) {
+    if (!this.deck || g.item) return g.item || null
+    const it = this.deck.nextBalloon(this.game.clock, { words: this.listenMode })
+    if (!it) return null
+    g.item = it
+    this.reserved = it
+    if (this.listenMode) this.doors(g)
+    this.hooks.prefetch?.([voiceLine(it)])
+    return it
+  }
+
+  /* a Listen gate: three doors, one choice each (the word and two others from this deck) */
+  doors(g) {
+    const opts = this.deck.optionsFor(g.item).slice(0, 3)
+    while (opts.length < 3) opts.push({ ...opts[0] })      // a tiny bank: the word on more than one door
+    g.listen = true
+    g.options = opts
+    g.answer = opts.findIndex(o => o.text === g.item.text)
+  }
+
+  /* the prompt is due: the card, then (hear) the teacher's word, then the chime and the mic */
+  ask(g) {
+    g.asked = true
+    if (this.m) this.settle(this.m)
+    if (this.m || !g.item) return
+    const game = this.game
+    const m = this.begin('gate', g.item, { g, listen: this.listenMode })
+    m.span = Math.max(1, g.s - game.dist)
+    // when Toby should be there: the planned lead, stretched or shrunk to how far the gate really is
+    const [read, talk] = this.leadParts(g.item)
+    m.endsAt = game.clock + (read + talk) * Math.min(2, m.span / Math.max(1, this.leadDist(g.item)))
     this.balloons++
-    this.game.startRide({ pic: item.picture, pt: item.pt, listen: this.listenMode })
     this.prefetch()
-    this.later(m, RIDE.cardAt, () => (m.listen ? this.listenBalloon(m) : this.introBalloon(m)))
-    return true
+    if (m.listen) this.listenGate(m)
+    else this.introGate(m)
+  }
+
+  /* the next gate's prompt is due while this gate's moment still runs: it ends now (never two at once) */
+  settle(m) {
+    if (m.type !== 'gate') return
+    this.settled++
+    m.settling = true
+    if (m.phase === 'open' || m.phase === 'hold') this.decide(m, m.best?.v === 'close' ? m.best : { v: 'skip', heard: '', timeout: true })
+    this.finishGate(m)
   }
 
   card(m, mode, extra = {}) {
     const it = m.item
     const c = {
-      id: `${m.id}-${m.tries}`, mid: m.id, type: m.type, mode, pt: it.pt, text: it.text, uz: it.uz || '', picture: it.picture || '',
+      id: `${m.id}`, mid: m.id, type: m.type, mode, pt: it.pt, text: it.text, uz: it.uz || '', picture: it.picture || '',
       prompt: it.prompt || '', answer: it.answer || '', choices: it.choices || null, tries: m.tries,
-      instruction: INSTRUCTION[m.type === 'twister' ? 'twister' : m.listen ? 'listen' : it.pt] || INSTRUCTION.picture,
+      instruction: INSTRUCTION[m.listen ? 'listen' : it.pt] || INSTRUCTION.picture,
       hint: this.level === 'A1' && (it.pt === 'picture' || it.pt === 'choice') ? it.uz || '' : '',
-      reveal: it.pt === 'hear' || it.pt === 'choice' || m.type === 'twister' || mode === 'retry' || mode === 'ok' || mode === 'close' || mode === 'miss' || mode === 'skip',
+      reveal: it.pt === 'hear' || it.pt === 'choice' || mode === 'ok' || mode === 'close' || mode === 'miss' || mode === 'skip',
       win: m.win || 0,
+      endsAt: m.endsAt ?? null,
       ...extra,
     }
     this.cardState = c
@@ -383,238 +469,140 @@ export class Director {
   }
 
   view(m, mode, extra) {
-    if (m.type === 'bekat') this.station(m, mode, extra)
-    else if (m.type === 'revive') this.reviveUi(m, mode, extra)
+    if (m.type === 'revive') this.reviveUi(m, mode, extra)
     else this.card(m, mode, extra)
   }
 
-  introBalloon(m) {
+  introGate(m) {
     const it = m.item
-    const hear = it.pt === 'hear' || (this.hearAlways && m.tries === 1)
+    const hear = it.pt === 'hear' || this.hearAlways
     this.card(m, 'intro')
     if (hear) {
-      this.say(m, it.text, 'teacher').then(ok => { if (ok) this.later(m, READ_TIME.hear, () => this.openBalloon(m)) })
+      this.say(m, it.text, 'teacher').then(ok => { if (ok) this.later(m, READ_TIME.hear, () => this.openGate(m)) })
     } else {
-      this.later(m, Math.max(READ_TIME[it.pt] ?? 0.5, RIDE.micAt - RIDE.cardAt), () => this.openBalloon(m))
+      this.later(m, READ_TIME[it.pt] ?? 0.5, () => this.openGate(m))
     }
   }
 
-  openBalloon(m) {
+  openGate(m) {
+    if (this.m !== m || m.listen) return            // (it became a Listen gate meanwhile)
     const it = m.item
-    const sec = m.tries === 1 ? wordWindow(it.n || 1, this.level, this.ws) : RETRY_WORD
-    this.open(m, sec, (r) => this.balloonResult(m, r))
-    if (this.m === m && m.phase === 'open') this.card(m, m.tries === 1 ? 'open' : 'retry')
+    this.open(m, wordWindow(it.n || 1, this.level, this.ws), (r) => this.gateResult(m, r))
+    if (this.m === m && m.phase === 'open') this.card(m, 'open')
   }
 
-  balloonResult(m, r) {
+  gateResult(m, r) {
     const it = m.item
-    const g = this.game
     const v = r.v
-    if (v === 'skip') {
-      this.record(m, 'skip', r)
-      this.skipsInRow++
-      this.streak = 0
-      this.deck.result(it, 'skip', g.clock)
-      this.card(m, 'skip')
-      if (this.skipsInRow >= 3) {
-        this.skipsInRow = 0
-        this.set({ toast: { kind: 'mic-tip', id: g.clock, offerListen: true } })
-      }
-      this.say(m, it.text, 'teacher').then(ok => { if (ok) this.later(m, 0.3, () => this.finishRide(m)) })
-      return
-    }
-    this.skipsInRow = 0
     if (v === 'ok' || v === 'close') {
-      const ms = m.tries === 1 ? this.msOf(m) : null
-      const o = this.record(m, v, r, { ms })
-      g.addCoins(m.tries === 1 ? COINS.balloon : COINS.retry)
-      g.popBalloon(true)
-      g.blowShovqin()
-      this.sfx(v === 'ok' ? 'ok' : 'close')
-      if (m.tries === 1 && v === 'ok') {
-        this.streak++
-        if (this.streak >= 3) { this.streak = 0; g.power('magnet', 8); this.set({ toast: { kind: 'magnet', id: g.clock } }) }
-      } else this.streak = 0
-      this.deck.result(it, v, g.clock)
-      this.card(m, v, { words: r.words, heard: r.heard, points: itemPoints(o, { level: this.level, stt: this.serverMode ? 'server' : 'browser', windowScale: this.ws }), coins: m.tries === 1 ? COINS.balloon : COINS.retry })
-      this.hooks.say?.(CHEERS[(this.balloons * 7 + this.outcomes.length) % CHEERS.length], this.cheerVoice)
-      this.later(m, 1.1, () => this.finishRide(m))
-      return
-    }
-    // miss: the model voice says it (mic closed), then one echo retry for half points
-    this.streak = 0
-    this.record(m, 'miss', r)
-    this.sfx('miss')
-    if (m.tries === 1) {
-      this.card(m, 'miss', { words: r.words, heard: r.heard, tip: tipFor(it.kind === 'fill' ? it.answer : it.text, r.heard)?.text || '' })
-      this.say(m, it.kind === 'fill' ? it.text : it.text, 'teacher').then(ok => {
-        if (!ok) return
-        m.tries = 2
-        this.later(m, 0.15, () => this.openBalloon(m))
+      const o = this.record(m, v, r, { ms: this.msOf(m) })
+      this.passed(m, v)
+      this.card(m, v, {
+        words: r.words, heard: r.heard, coins: v === 'ok' ? COINS.gate : COINS.close,
+        points: itemPoints(o, { level: this.level, stt: this.serverMode ? 'server' : 'browser', windowScale: this.ws }),
       })
+      this.hooks.say?.(CHEERS[(this.balloons * 7 + this.outcomes.length) % CHEERS.length], this.cheerVoice)
+      this.later(m, 1.1, () => this.finishGate(m))
       return
     }
-    this.deck.result(it, 'miss', g.clock)
-    this.card(m, 'miss', { words: r.words, heard: r.heard, final: true })
-    this.later(m, 1.0, () => this.finishRide(m))
+    const skip = v === 'skip'
+    this.record(m, skip ? 'skip' : 'miss', r)
+    this.missed(m, skip)
+    this.card(m, skip ? 'skip' : 'miss', {
+      words: r.words, heard: r.heard, tip: skip ? '' : tipFor(it.kind === 'fill' ? it.answer : it.text, r.heard)?.text || '',
+    })
+    // the teacher says the word right after the gate (at once when Toby is already through)
+    if (m.settling) return
+    if (m.g.used) this.sayWord(m)
+    else m.sayAfter = true
   }
 
-  finishRide(m) {
+  /* a pass (by voice or through the right door): coins, the doors, Shovqin gone, the magnet streak */
+  passed(m, v) {
+    const g = this.game
+    g.addCoins(v === 'ok' ? COINS.gate : COINS.close)
+    g.gatePassed(m.g)
+    g.blowShovqin()
+    this.sfx(v === 'ok' ? 'ok' : 'close')
+    this.skipsInRow = 0
+    this.missesInRow = 0
+    g.rampFrozen = false
+    if (v === 'ok') {
+      this.streak++
+      if (this.streak >= 3) { this.streak = 0; g.power('magnet', MAGNET_TIME); this.set({ toast: { kind: 'magnet', id: g.clock } }) }
+    } else this.streak = 0
+    this.deck.result(m.item, v, g.clock)
+  }
+
+  /* a miss or silence: nothing lost at A1–B1 (B2–C1: the Shovqin gives chase); two in a row hold the speed
+     steps; three silent in a row bring the mic tip with the Listen-mode offer */
+  missed(m, skip) {
+    const g = this.game
+    this.sfx('miss')
+    this.streak = 0
+    this.deck.result(m.item, skip ? 'skip' : 'miss', g.clock)
+    if (++this.missesInRow >= 2) g.rampFrozen = true
+    if (SHOVQIN_ON_MISS.includes(this.level)) g.chase()
+    if (!skip) { this.skipsInRow = 0; return }
+    if (++this.skipsInRow >= 3) {
+      this.skipsInRow = 0
+      this.set({ toast: { kind: 'mic-tip', id: g.clock, offerListen: !this.listenMode } })
+    }
+  }
+
+  /* the teacher says the word (once), then the moment ends */
+  sayWord(m) {
+    if (m.said) return
+    m.said = true
+    this.say(m, m.item.text, 'teacher').then(ok => { if (ok) this.later(m, 0.4, () => this.finishGate(m)) })
+  }
+
+  /* Toby reaches a gate */
+  onGate(g) {
+    const m = this.m
+    if (!m || m.type !== 'gate' || m.g !== g) return
+    if (m.listen) { this.choiceContact(g.lane); return }
+    if (m.sayAfter) this.sayWord(m)
+  }
+
+  finishGate(m) {
     if (this.m !== m) return
     this.m = null
     this.cardState = null
     this.set({ card: null })
-    this.game.endRide()
   }
 
-  /* back on the ground (the track has already spaced the next arch) */
-  onLanded() {}
-
-  /* Listen mode: three balloons, one per lane — the model voice says the word, Toby swipes into it */
-  listenBalloon(m) {
-    const it = m.item
-    m.options = this.deck.optionsFor(it)
+  /* Listen gate: the teacher says the word, Toby runs into the door with its picture */
+  listenGate(m) {
+    const gate = m.g
+    if (!gate.options) this.doors(gate)
+    m.listen = true
+    m.options = gate.options
     this.card(m, 'listen', { options: m.options, reveal: false })
-    this.game.spawnChoices(m.options)
-    this.say(m, it.text, 'teacher')
+    this.say(m, m.item.text, 'teacher')
   }
 
+  /* Toby ran through a Listen gate's door in `lane` */
   choiceContact(lane) {
     const m = this.m
     if (!m || !m.options || m.done) return
     m.done = true
+    m.phase = 'judged'
     const pick = m.options[lane]
     const v = pick && pick.text === m.item.text ? 'ok' : 'miss'
-    this.record(m, v, { heard: pick?.text || '' }, { mm: m.type === 'bekat' ? 's' : 'b' })
-    if (v === 'ok') { this.game.addCoins(COINS.balloon); this.game.popBalloon(true); this.game.blowShovqin(); this.sfx('ok') } else this.sfx('miss')
-    this.deck.result(m.item, v, this.game.clock)
-    this.card(m, v, { options: m.options, picked: lane, reveal: true })
-    if (v === 'miss') this.say(m, m.item.text, 'teacher')
-    this.later(m, v === 'ok' ? 0.9 : 1.6, () => this.finishRide(m))
+    this.record(m, v, { heard: pick?.text || '' })
+    if (v === 'ok') this.passed(m, 'ok')
+    else this.missed(m, false)
+    this.card(m, v, { options: m.options, picked: lane, reveal: true, coins: v === 'ok' ? COINS.gate : 0 })
+    if (v === 'miss') this.sayWord(m)
+    else this.later(m, 0.9, () => this.finishGate(m))
   }
 
-  /* a tap on a choice (Listen mode) steers Toby into that lane */
+  /* a tap on a choice: at a Listen gate Toby runs into that door's lane; on the revive card it is the answer */
   tapChoice(i) {
     const m = this.m
     if (!m || !m.options) return
-    if (m.type === 'balloon') this.game.steerTo(i)
-    else if (m.type === 'bekat' || m.type === 'revive') this.pickOption(m, i)
-  }
-
-  /* ── Bekat (§B3.4) ──────────────────────────────────────────────── */
-
-  onStation(st) {
-    if (this.m) this.abort()
-    const lines = this.deck ? this.deck.nextBekat() : []
-    if (!lines.length) { this.game.after(0.8, () => this.game.resumeFromStation()); return }
-    const m = this.begin('bekat', lines[0], { lines, i: 0, results: [], st, coins: 0 })
-    this.station(m, 'arrive')
-    this.later(m, 0.9, () => this.bekatLine(m))
-  }
-
-  station(m, mode, extra = {}) {
-    const it = m.item
-    const as = it.as === 'picture' ? 'picture' : it.kind
-    this.set({
-      station: {
-        id: `${m.id}-${m.i}-${m.tries}`, mode, i: m.i, n: m.lines.length, as, npc: npcFor(m.lines[0]),
-        line: as === 'answer' ? it.prompt : as === 'picture' ? 'What’s this?' : it.text,
-        caption: it.uz || '', target: it.text, picture: as === 'picture' ? it.picture : it.picture || '',
-        tries: m.tries, results: m.results.slice(), coins: m.coins, win: m.win || 0, ...extra,
-      },
-    })
-  }
-
-  bekatLine(m) {
-    const it = m.lines[m.i]
-    m.item = it
-    m.tries = m.tries || 1
-    const as = it.as === 'picture' ? 'picture' : it.kind
-    const line = as === 'answer' ? it.prompt : as === 'picture' ? 'What’s this?' : it.text
-    const voice = as === 'picture' ? 'teacher' : it.voice || 'narrator'
-    this.station(m, 'npc')
-    this.say(m, line, voice).then(ok => {
-      if (!ok) return
-      if (this.listenMode) { this.listenBekat(m); return }
-      this.later(m, 0.2, () => {
-        const sec = BEKAT_WINDOW
-        this.open(m, sec, (r) => this.bekatResult(m, r))
-        if (this.m === m && m.phase === 'open') this.station(m, 'open')
-      })
-    })
-  }
-
-  bekatResult(m, r) {
-    const it = m.item
-    const g = this.game
-    const v = r.v
-    if ((v === 'miss' || v === 'skip') && m.tries < 2) {
-      m.tries = 2
-      this.station(m, 'retry', { words: r.words, heard: r.heard })
-      this.sfx('miss')
-      this.later(m, 1.1, () => this.bekatLine(m))
-      return
-    }
-    if (v === 'ok' || v === 'close') { this.sfx(v === 'ok' ? 'ok' : 'close'); g.blowShovqin(); g.player.cheerT = g.clock } else this.sfx('miss')
-    this.record(m, v, r, { mm: 's', ms: this.msOf(m) })
-    m.results.push(v)
-    const reward = v === 'ok' ? COINS.bekatOk : v === 'close' ? COINS.bekatClose : 0
-    m.coins += reward
-    g.addCoins(reward)
-    this.station(m, v, { words: r.words, heard: r.heard, tip: v === 'miss' ? tipFor(it.text, r.heard)?.text || '' : '' })
-    const next = () => {
-      m.i++
-      m.tries = 1
-      if (m.i < m.lines.length) this.later(m, 0.5, () => this.bekatLine(m))
-      else this.bekatDone(m)
-    }
-    if (it.kind === 'answer' && it.text) {
-      // the NPC says a model answer
-      this.later(m, 0.7, () => {
-        this.station(m, 'model', { words: r.words, heard: r.heard })
-        this.say(m, it.text, it.voice || 'teacher').then(ok => { if (ok) this.later(m, 0.4, next) })
-      })
-    } else this.later(m, 1.1, next)
-  }
-
-  /* Listen mode at a Bekat: which Uzbek sentence did the NPC say? (this phrase + 2 others) */
-  listenBekat(m) {
-    const it = m.item
-    const others = [...this.deck.bekat, ...this.deck.starterBekat].filter(p => p.uz && p.uz !== it.uz).map(p => p.uz)
-    const opts = [it.uz || it.text]
-    for (let k = 0; k < 12 && opts.length < 3 && others.length; k++) {
-      const u = others[(m.id * 5 + k * 7) % others.length]
-      if (!opts.includes(u)) opts.push(u)
-    }
-    while (opts.length < 3) opts.push(opts[0])
-    const order = [0, 1, 2].sort((a, b) => ((m.id * 31 + a * 17) % 7) - ((m.id * 31 + b * 17) % 7))
-    m.options = order.map(i => ({ text: opts[i], target: i === 0 }))
-    m.listen = true
-    this.station(m, 'listen', { options: m.options })
-  }
-
-  pickOption(m, i) {
-    if (m.picked != null) return
-    const pick = m.options[i]
-    if (!pick) return
-    m.picked = i
-    const ok = pick.target === true || pick.text === m.item.text
-    if (m.type === 'revive') { this.reviveResult(m, { v: ok ? 'ok' : 'miss', heard: pick.text }); return }
-    m.picked = null
-    this.bekatResult(m, { v: ok ? 'ok' : 'miss', heard: pick.text })
-  }
-
-  bekatDone(m) {
-    const g = this.game
-    const allOk = m.results.length >= 2 && m.results.every(v => v === 'ok')
-    if (allOk) { g.power('x2', X2_TIME); this.sfx('perfect'); g.stats.perfect++ }
-    this.station(m, 'done', { perfect: allOk })
-    this.later(m, 1.6, () => {
-      this.m = null
-      this.set({ station: null })
-      this.sfx('door')
-      g.resumeFromStation()
-    })
+    if (m.type === 'gate') { if (!m.done) this.game.steerTo(i) } else if (m.type === 'revive') this.pickOption(m, i)
   }
 
   /* ── revive by voice (§B3.5) ────────────────────────────────────── */
@@ -656,6 +644,16 @@ export class Director {
     })
   }
 
+  /* Listen mode on the revive card: a tap is the answer */
+  pickOption(m, i) {
+    if (m.picked != null) return
+    const pick = m.options[i]
+    if (!pick) return
+    m.picked = i
+    const ok = pick.target === true || pick.text === m.item.text
+    this.reviveResult(m, { v: ok ? 'ok' : 'miss', heard: pick.text })
+  }
+
   reviveResult(m, r) {
     const g = this.game
     if (r.v === 'ok' || r.v === 'close') {
@@ -690,46 +688,6 @@ export class Director {
     this.game.gameOver('crash')
   }
 
-  /* ── twister (B1+, a gold token, once per run) ──────────────────── */
-
-  onToken() {
-    if (this.m || this.listenMode) return
-    const item = this.deck.twister()
-    if (!item) return
-    const m = this.begin('twister', item)
-    this.game.startRide({ pic: '' })
-    this.later(m, RIDE.cardAt, () => {
-      this.card(m, 'intro')
-      this.say(m, item.text, item.voice || 'coach').then(ok => {
-        if (!ok) return
-        this.later(m, 0.2, () => {
-          this.open(m, twisterWindow(item.n || 6), (r) => this.twisterResult(m, r))
-          if (this.m === m && m.phase === 'open') this.card(m, 'open')
-        })
-      })
-    })
-  }
-
-  twisterResult(m, r) {
-    const g = this.game
-    const v = r.v === 'skip' ? 'skip' : r.v
-    this.record(m, v, r, { mm: 't' })
-    this.card(m, v === 'skip' ? 'skip' : v, { words: r.words, heard: r.heard })
-    if (v === 'ok') {
-      this.sfx('perfect')
-      g.popBalloon(true)
-      this.later(m, 0.9, () => {
-        this.m = null
-        this.set({ card: null })
-        g.startKite()
-      })
-      return
-    }
-    this.sfx(v === 'close' ? 'close' : 'miss')
-    if (v === 'close') g.popBalloon(true)
-    this.later(m, 1.2, () => this.finishRide(m))
-  }
-
   /* ── Listen mode (§B3.8) ────────────────────────────────────────── */
 
   toListenMode(reason, error = '') {
@@ -737,19 +695,16 @@ export class Director {
     this.listenMode = true
     this.hooks.stopListening?.({ discard: true })
     this.set({ listenMode: true, toast: { kind: 'listen', reason, error, id: this.game.clock } })
+    // the gates already given a word get their three doors
+    for (const gt of this.game.gates) if (!gt.used && gt.item && !gt.options) this.doors(gt)
     const m = this.m
     if (!m) return
-    if (m.type === 'balloon') {
-      // this balloon becomes a Listen one
-      m.listen = true
+    if (m.type === 'gate') {
+      if (m.phase === 'judged' || m.done) return          // the verdict is in: the moment ends as it is
+      if (m.g.used) { m.phase = 'judged'; this.finishGate(m); return }
+      // this gate becomes a Listen one
       m.phase = 'start'
-      this.listenBalloon(m)
-    } else if (m.type === 'twister') {
-      m.phase = 'judged'
-      this.finishRide(m)
-    } else if (m.type === 'bekat') {
-      m.phase = 'start'
-      this.listenBekat(m)
+      this.listenGate(m)
     } else if (m.type === 'revive') {
       m.phase = 'start'
       m.listen = true
@@ -762,10 +717,3 @@ export class Director {
   /* the learner picked Listen mode themselves (after the mic tip, or in the pause sheet) */
   chooseListenMode() { this.toListenMode('choice') }
 }
-
-/* the Bekat character for a phrase's voice (Portrait keys of tobys-day/characters.jsx) */
-export function npcFor(item) {
-  const v = item?.voice || 'narrator'
-  return { grandma: 'grandma', driver: 'driver', man: 'shopkeeper', girl: 'girl', boy: 'boy', teacher: 'teacher', mum: 'mum', coach: 'driver' }[v] || 'brown'
-}
-

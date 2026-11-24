@@ -1,59 +1,61 @@
 /*
  * TOBY RUN — the track: a seeded stream of 40 m chunks (RUNNER_PLAN §B2).
  *
- *   const track = new Track({ seed, level, speedScale, calm, stationEvery, rng })
- *   track.ensure(dist, heat)            generate up to dist + VIEW (heat 0..1 = how far into the speed ramp)
- *   track.requestGate(s)                the next chunk starting at ≥ s − GATE_AT carries a So'z shari arch
- *   track.requestToken()                a gold twister token in the next normal chunk
+ *   const track = new Track({ seed, level, speedScale, calm, noObstacles, firstGate, gapScale, biome })
+ *   track.ensure(dist, v, lead)         generate up to dist + VIEW; v = the running speed now (m/s),
+ *                                       lead = metres from a gate's prompt to the gate at that pace
  *   track.recycle(dist)                 forget what is behind Toby (no allocation: pooled objects, ring of coins)
- *   track.findLandingSlot(lane, from, to, need) → s | −1
+ *   track.addCoinLine(lane, s0, n, gap) a line of coins that follows the ground and skips what is in the way
  *
- * The same seed and the same requests always give the same track. Gate chunks keep 0–22 m clear
- * (the arch is at 12 m, reachable from every lane); a station block is two clear chunks with the
- * platform stop 60 m in. After a gate the next 3 chunks come from the "landable" set — chunks where
- * every lane has a landing slot within 25 m at the level's top speed (solver.landingSlots).
+ * The same seed and the same pace always give the same track.
+ *
+ * Word gates (one arch across all three lanes, at GATE_AT m into its chunk; that chunk keeps 0–22 m clear):
+ *   gate = { s, used, item, open: 0..1, state: 'wait' | 'open' | 'bump', listen, options, answer, lane, at, asked }
+ *   (the engine and the director fill it in — see engine.js). The next arch is wanted gap · v m after the last
+ *   one (gap = the level's running seconds × balloon_gap_scale), on the chunk whose arch lands nearest — never
+ *   closer than lead + GATE.after · v. The run-up, the last lead + RUNUP_PAD m before an arch, is clear: nothing
+ *   is in the way while the child speaks (chunks wholly inside it are CLEAR 'runup'; the one it starts in keeps
+ *   only what ends before it). The first arch is wanted at firstGate m (null: no arches).
+ * Difficulty follows distance: heat = min(1, s / L.D); the first EASY_M m use difficulty-1 chunks only.
+ * An oncoming carriage is never placed where it would stick into a run-up or a mark's chunk.
+ * No Bekat stations: the world never stops for speaking.
+ *
+ * Places (biomes) follow each other along the run:
+ *   track.biomeMarks = [{ s, b, trans }]   sorted by s (m); b = index into BIOMES; from s on, the place is b.
+ *   The first entry is the start place ({ s: −1e9, trans: false }). Then a mark every BIOME_EVERY m on the
+ *   chunk boundary at or after BIOME_FIRST + k·BIOME_EVERY (200, 520, 800, 1120, …), b = previous + 1
+ *   looping (metro → bozor → xiyobon → shahar → metro), trans: true — the 40 m chunk that starts at s is
+ *   CLEAR (the renderer puts the transition prop in it; an arch due there moves on a chunk). recycle() keeps the last 6.
  */
 import { seeded } from '../../../../games/three/random.js'
 import { CHUNKS, CHUNK_LEN, CLEAR } from './chunks.js'
-import { LANE_X, RAMP_LEN, SHAPES, groundAt, newPlayer, solidHit } from './physics.js'
-import { landableSet, landingFree, plan } from './solver.js'
-import { CALM_DENSITY, capSpeed, levelOf } from './levels.js'
+import { LANE_X, RAMP_LEN, SHAPES, groundAt, solidHit } from './physics.js'
+import { CALM_DENSITY, EASY_M, GATE, levelOf } from './levels.js'
 
 export const VIEW = 120
 export const GATE_AT = 12
 export const GATE_CLEAR = 22
-export const STATION_STOP = 60
 export const BIOMES = ['metro', 'bozor', 'xiyobon', 'shahar']
-const STATION_RIDE_GAP = 30      // + a typical ride: an arch at least this far before a platform
+export const BIOME_FIRST = 200   // m: the first stretch (the start place)
+export const BIOME_EVERY = 300   // m: then a new place every 300 m (on the next chunk boundary)
+export const BIOME_BLEND = 60    // m: light and fog blend over the last 60 m before a mark
 const COIN_CAP = 256
 const COIN_GAP = 3
 const COINS_PER_CHUNK = 6
 const POWERS = [['magnet', 1 / 14], ['x2', 1 / 18], ['gilam', 1 / 40]]
-
-const landableCache = new Map()
-function landableFor(level, speedScale) {
-  const key = `${level}:${speedScale}`
-  let set = landableCache.get(key)
-  if (!set) {
-    const L = levelOf(level)
-    const speed = capSpeed(level, speedScale)
-    set = landableSet(CHUNKS.filter(c => !c.moving && c.d <= L.diff[1]), speed)
-    if (!set.length) set = CHUNKS.filter(c => c.d <= 1)
-    landableCache.set(key, set)
-  }
-  return set
-}
+const RUNUP_PAD = 6              // m: the run-up starts this much before the lead (the speed creeps up meanwhile)
+const MOVE_REACH = 50            // m: an oncoming carriage (at 30–36 m, 14 m long) reaches this far into its chunk
+const EASY = CHUNKS.filter(c => c.d === 1 && !c.moving)
+const REST = CHUNKS.find(c => c.id === 'rest') || CLEAR
 
 export class Track {
-  constructor({ seed = 1, level = 'A1', speedScale = 1, calm = false, stationEvery = null, noObstacles = false, firstGate = null, gapScale = 1, biome = 0 } = {}) {
+  constructor({ seed = 1, level = 'A1', speedScale = 1, calm = false, noObstacles = false, firstGate = null, gapScale = 1, biome = 0 } = {}) {
     this.rng = seeded(seed)
     this.level = level
     this.L = levelOf(level)
     this.calm = calm
     this.noObstacles = noObstacles
-    this.stationEvery = stationEvery || this.L.stationEvery
     this.speedScale = speedScale
-    this._landable = null
     this.frontier = 0
     this.chunks = []                 // [{ s, id, kind }] the last few, for the renderer / tests
     this.obstacles = []
@@ -63,85 +65,97 @@ export class Track {
       cap: COIN_CAP, s: new Float32Array(COIN_CAP), x: new Float32Array(COIN_CAP), y: new Float32Array(COIN_CAP),
       alive: new Uint8Array(COIN_CAP), air: new Uint8Array(COIN_CAP), head: 0,
     }
-    this.pickups = []                // { type: magnet | x2 | gilam | token, lane, s, y, alive }
-    this.gates = []                  // { s, used }
-    this.stations = []               // { s0, stop, used, biome }
-    this.biomeMarks = [{ s: -1e9, b: biome }]
-    this.tokenWant = false
-    this.postGate = 0
+    this.pickups = []                // { type: magnet | x2 | gilam, lane, s, y, alive }
+    this.gates = []                  // see the header
+    this.biomeMarks = [{ s: -1e9, b: biome, trans: false }]
+    this.nextMarkAt = BIOME_FIRST
     this.lastId = ''
-    this.nextStationAt = this.stationEvery
-    // arches: the next one at nextGateAt; spacing = (a typical ride + the running gap) × the pace
     this.gateGap = this.L.gap * gapScale
-    this.pace = { v: this.L.start, ride: 5 * 0.85 }
+    this.pace = { v: this.L.start * speedScale, lead: null }
     this.nextGateAt = firstGate == null ? Infinity : firstGate
+    this.minGateAt = -Infinity       // the next arch never comes before this (lead + GATE.after · v after the last)
+    this.gateChunk = null            // where the next arch's chunk starts, once decided
+    this._lineBuf = []
     // the first stretch is clear (the countdown)
     this.place(CLEAR, 'clear')
     if (firstGate == null) this.place(CLEAR, 'clear')
   }
 
-  /* chunks with landing slots in every lane (computed on first use: ≈ 0.1 s the first time per level) */
-  get landable() {
-    return this._landable || (this._landable = landableFor(this.level, this.speedScale))
-  }
-
   /* ── generation ─────────────────────────────────────────────────── */
 
-  /* v: the running speed now; ride: metres-per-(m/s) a typical ride covers (seconds × its slow factor) */
-  ensure(dist, heat = 0, v = null, ride = null) {
+  ensure(dist, v = null, lead = null) {
     if (v != null) this.pace.v = Math.max(4, v)
-    if (ride != null) this.pace.ride = ride
-    while (this.frontier < dist + VIEW) this.generate(heat)
+    if (lead != null) this.pace.lead = Math.max(0, lead)
+    while (this.frontier < dist + VIEW) this.generate()
   }
 
-  spacing() { return (this.pace.ride + this.gateGap) * this.pace.v }
+  /* metres from a prompt to its gate at this pace (the engine says; else a typical 6 s) */
+  lead() { return this.pace.lead != null ? this.pace.lead : this.pace.v * 6 }
 
-  requestToken() { this.tokenWant = true }
+  /* the base of the next arch's chunk: nearest to where it is wanted, never too close to the last one */
+  gateBase(after = this.frontier) {
+    if (!Number.isFinite(this.nextGateAt)) return Infinity
+    if (this.gateChunk == null) {
+      const want = Math.ceil((this.nextGateAt - GATE_AT - CHUNK_LEN / 2) / CHUNK_LEN) * CHUNK_LEN
+      const floor = Number.isFinite(this.minGateAt) ? Math.ceil((this.minGateAt - GATE_AT) / CHUNK_LEN) * CHUNK_LEN : -Infinity
+      this.gateChunk = Math.max(want, floor, after)
+    }
+    return this.gateChunk
+  }
 
-  generate(heat) {
+  generate() {
     const base = this.frontier
-    if (base + STATION_STOP >= this.nextStationAt) {
-      const stop = base + STATION_STOP
-      const biome = (this.biomeMarks[this.biomeMarks.length - 1].b + 1) % BIOMES.length
-      this.stations.push({ s0: base, stop, used: false, biome })
-      this.biomeMarks.push({ s: stop, b: biome })
-      this.place(CLEAR, 'station')
-      this.place(CLEAR, 'station')
-      this.nextStationAt = stop + this.stationEvery
-      // after a Bekat the next balloon comes a little sooner
-      if (Number.isFinite(this.nextGateAt)) this.nextGateAt = Math.max(this.nextGateAt, stop + this.gateGap * 0.5 * this.pace.v)
+    const gb = this.gateBase()
+    // a new place: the chunk at the mark is clear (an arch due here moves on a chunk)
+    if (this.markAt(base)) {
+      if (gb === base) this.gateChunk = base + CHUNK_LEN
+      this.place(CLEAR, 'trans')
       return
     }
-    // the arch nearest to where it is wanted (±20 m), never so close to a Bekat that the ride would reach it
-    if (base + GATE_AT + CHUNK_LEN / 2 >= this.nextGateAt) {
+    if (base >= gb) {
       const s = base + GATE_AT
-      if (this.nextStationAt - s < STATION_RIDE_GAP + this.pace.ride * this.pace.v) {
-        this.nextGateAt = this.nextStationAt + CHUNK_LEN + this.gateGap * 0.5 * this.pace.v
-      } else {
-        const c = this.noObstacles ? CLEAR : this.pick(heat, false, true)
-        this.gates.push({ s, used: false })
-        this.place(c, 'gate', GATE_CLEAR)
-        this.postGate = 3
-        this.nextGateAt = s + this.spacing()
-        return
-      }
+      const v = this.pace.v
+      this.gates.push({ s, used: false, item: null, open: 0, state: 'wait', listen: false, options: null, answer: -1, lane: -1, at: -9, asked: false })
+      // the next arch first: its run-up may already start in this chunk
+      this.minGateAt = s + this.lead() + GATE.after * v
+      this.nextGateAt = Math.max(s + this.gateGap * v, this.minGateAt)
+      this.gateChunk = null
+      const from = this.gateBase(base + CHUNK_LEN) + GATE_AT - this.lead() - RUNUP_PAD
+      const c = this.noObstacles ? CLEAR : this.pick(base, true)
+      this.place(c, 'gate', GATE_CLEAR, from - base)
+      return
     }
-    const landing = this.postGate > 0
-    if (landing) this.postGate--
-    const c = this.noObstacles ? CLEAR : this.pick(heat, landing)
-    this.place(c, landing ? 'landing' : 'run')
+    // the run-up: from here on to the arch the child speaks, nothing is in the way
+    const from = gb + GATE_AT - this.lead() - RUNUP_PAD
+    if (base >= from) {
+      this.place(CLEAR, 'runup')
+      return
+    }
+    // (no oncoming carriage where it would stick into a run-up or a mark's chunk)
+    const still = base + CHUNK_LEN >= this.nextMarkAt || base + MOVE_REACH > from
+    this.place(this.noObstacles ? CLEAR : this.pick(base, still), 'run', 0, from - base)
   }
 
-  /* a chunk for the level: easier early in the run, never the same twice in a row */
-  pick(heat, landing, still = false) {
+  /* the chunk starting at s gets the next biome mark when one is due → true (the caller places CLEAR there) */
+  markAt(s) {
+    if (s < this.nextMarkAt) return false
+    const last = this.biomeMarks[this.biomeMarks.length - 1]
+    this.biomeMarks.push({ s, b: (last.b + 1) % BIOMES.length, trans: true })
+    this.nextMarkAt += BIOME_EVERY
+    return true
+  }
+
+  /* a chunk for the level at track position `base`: harder further on, never the same twice in a row.
+     still: no oncoming carriage (it would roll back into a gate's clear zone or stick into what follows) */
+  pick(base, still = false) {
     const r = this.rng
-    if (this.calm && r() > CALM_DENSITY) return CHUNKS.find(c => c.id === 'rest') || CLEAR
+    if (this.calm && r() > CALM_DENSITY) return REST
     let pool
-    if (landing) pool = this.landable
+    if (base < EASY_M) pool = EASY
     else {
       const [lo, hi] = this.L.diff
+      const heat = Math.min(1, base / this.L.D)
       const top = Math.min(hi, lo + Math.floor(heat * (hi - lo + 1) + r() * 1.2))
-      // an oncoming carriage would roll back through a gate's clear zone
       const moving = !still && this.L.moving > 0 && r() < this.L.moving
       pool = CHUNKS.filter(c => c.d >= lo && c.d <= top && !!c.moving === moving)
       if (!pool.length) pool = CHUNKS.filter(c => c.d >= lo && c.d <= top && !c.moving)
@@ -161,13 +175,14 @@ export class Track {
     return o
   }
 
-  place(chunk, kind, clearTo = 0) {
+  /* clearTo / clearFrom: m from the chunk start — only obstacles inside [clearTo, clearFrom] are placed */
+  place(chunk, kind, clearTo = 0, clearFrom = Infinity) {
     const base = this.frontier
     const first = this.obstacles.length
     if (!this.noObstacles) {
       for (const [type, lane, at, ramp] of chunk.items) {
-        if (at - (ramp ? RAMP_LEN : 0) < clearTo) continue
         const sh = SHAPES[type]
+        if (at - (ramp ? RAMP_LEN : 0) < clearTo || at + sh.len > clearFrom) continue
         const o = this.takeObstacle()
         o.type = type
         o.lane = lane
@@ -195,12 +210,11 @@ export class Track {
         if (y >= 0) this.addCoin(LANE_X[lane], y, s, false)
       }
     }
-    // power-ups and the twister token: on a lane with nothing near
-    if (kind === 'run' || kind === 'landing') {
+    // power-ups: on a lane with nothing near
+    if (kind === 'run') {
       for (const [type, p] of POWERS) {
         if (this.rng() < p) this.placePickup(type, mine, base)
       }
-      if (this.tokenWant && kind === 'run' && this.placePickup('token', mine, base)) this.tokenWant = false
     }
     this.chunks.push({ s: base, id: chunk.id, kind })
     if (this.chunks.length > 12) this.chunks.shift()
@@ -244,6 +258,19 @@ export class Track {
     return i
   }
 
+  /* n coins in `lane` from s0, `gap` m apart (a pass: the line behind the gate) — over roofs, never in a wall */
+  addCoinLine(lane, s0, n = GATE.coinLine, gap = GATE.coinGap) {
+    const buf = this._lineBuf
+    buf.length = this.near(s0 - 2, s0 + n * gap + 2, buf)
+    let k = 0
+    for (let i = 0; i < n; i++) {
+      const s = s0 + i * gap
+      const y = this.coinY(buf, lane, s)
+      if (y >= 0) { this.addCoin(LANE_X[lane], y, s, false); k++ }
+    }
+    return k
+  }
+
   /* ── upkeep ─────────────────────────────────────────────────────── */
 
   recycle(dist) {
@@ -259,7 +286,6 @@ export class Track {
     for (let i = 0; i < c.cap; i++) if (c.alive[i] && c.s[i] < dist - 6) c.alive[i] = 0
     if (this.pickups.length && this.pickups[0].s < dist - 10) this.pickups = this.pickups.filter(p => p.s >= dist - 10)
     if (this.gates.length > 4) this.gates.shift()
-    if (this.stations.length > 4) this.stations.shift()
     if (this.biomeMarks.length > 6) this.biomeMarks.shift()
   }
 
@@ -272,23 +298,6 @@ export class Track {
       if (o.z + o.len >= a && o.z - (o.ramp || 0) <= b) out[n++] = o
     }
     return n
-  }
-
-  /*
-   * The first s in [from, to] where `lane` is free for `need` m (ground or roof) and from where a
-   * player can still get through what follows (no dead end behind the slot) — or −1.
-   */
-  findLandingSlot(lane, from, to, need, speed = need) {
-    const scratch = this._scratch || (this._scratch = [])
-    const n = this.near(from - 2, to + need + 50, scratch)
-    for (let s = from; s <= to; s += 1) {
-      if (!landingFree(scratch, n, lane, s, need)) continue
-      const p = this._probe || (this._probe = newPlayer(lane))
-      Object.assign(p, newPlayer(lane))
-      p.y = groundAt(scratch, n, LANE_X[lane], s)
-      if (plan(p, scratch, n, { speed: Math.max(speed, 4), s0: s, horizon: 45, reaction: 0.35, maxNodes: 20000 })) return s
-    }
-    return -1
   }
 
   biomeAt(s) {

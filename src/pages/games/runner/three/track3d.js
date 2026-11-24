@@ -2,23 +2,28 @@
  * TOBY RUN — the track itself (RUNNER_PLAN §B1 "Track", §B9.1 track3d.js): rails on ballast with
  * sleepers in the metro, tram rails on cobblestone outside, so the 3 lanes always read the same; the
  * curbs and the verges (bozor paving, park grass, city pavement). Everything is instanced and refilled
- * each frame from the engine's distance in 10 m segments (no allocation). The scenery is world.js.
+ * each frame from the engine's distance in 6 m slots (no allocation), as far as biomes.viewRange says
+ * (90 m at quality 0). The bed changes on the same slot as the scenery (the cut, biomes.cutOf), hidden by
+ * the transition prop. The scenery is world.js.
  */
 import { BoxGeometry, MeshStandardMaterial } from 'three'
 import { InstancedBatch } from '../../../../games/three/instancing'
 import { ModelBuilder } from '../../../../games/three/primitives'
 import { LANE_X, groundAt } from '../engine/physics.js'
-import { BIOME_LOOK, biomeKeyAt } from './biomes'
+import { BIOME_LOOK, DRAW_FAR, SLOT, biomeKeyAt, viewRange, warmTextures } from './biomes'
 
 const BACK = 14
-const AHEAD = 128
-const SEG = 6                     // the scenery's slot (world.js): beds and portals change on the same metre
+const SEG = SLOT                  // the scenery's slot (world.js): beds and props change on the same metre
 
 const zOf = (s, dist) => -(s - dist)
 
 export class TrackView {
-  constructor(stage, kit) {
+  /* opts: { quality, drawDistance } (see biomes.viewRange) */
+  constructor(stage, kit, opts = {}) {
     const scene = stage.scene
+    this.stage = stage
+    this.opts = opts
+    this.view = { q: 1, ahead: DRAW_FAR }
     const std = (o = {}) => new MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, metalness: 0, ...o })
     // one bed under all three lanes: ballast (metro) or cobblestone (outside)
     this.ballast = new InstancedBatch(new BoxGeometry(8.2, 0.12, SEG), kit.tileMaterial('ballast', 1.5, 'xz'), 28, { colors: true, receiveShadow: true })
@@ -40,6 +45,7 @@ export class TrackView {
     this.grass = new InstancedBatch(new BoxGeometry(100, 0.1, SEG), kit.tileMaterial('grass', 3, 'xz'), 60, { colors: true, receiveShadow: true })
     this.all = [this.ballast, this.cobble, this.sleepers, this.rails, this.grooves, this.curbs, this.paving, this.grass]
     for (const b of this.all) scene.add(b)
+    warmTextures(stage, [this.ballast.material, this.cobble.material, this.paving.material, this.grass.material])
   }
 
   groundUnder(game, p) {
@@ -50,7 +56,7 @@ export class TrackView {
     const dist = game.dist
     const track = game.track
     const from = Math.floor((dist - BACK) / SEG) * SEG
-    const to = dist + AHEAD
+    const to = dist + viewRange(this.stage, this.opts, this.view).ahead
     for (const b of this.all) b.begin()
     for (let s = from; s < to; s += SEG) {
       const key = biomeKeyAt(track, s + SEG / 2)

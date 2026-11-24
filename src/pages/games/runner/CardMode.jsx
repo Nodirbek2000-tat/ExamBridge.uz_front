@@ -1,19 +1,20 @@
 /*
  * TOBY RUN — Card mode (RUNNER_PLAN §B3.8, §B9.5): the run without WebGL (no WebGL, the context lost
  * twice, or ?rn2d=1). The same engine, deck, director, speech and outcomes; the world is a flat drawn
- * picture: the biome's sky and skyline, rails running toward the horizon (sleepers stream past), the
- * So'z shari arch coming closer with its picture, the SVG Toby running, lifted by his speech-bubble
- * balloon on a ride, happy or sad as the moments go, a platform at a Bekat. Obstacles are lifted
+ * picture: the place's sky and skyline, rails running toward the horizon (sleepers stream past), the word
+ * gate coming closer — an arch over all three lanes with its picture panel and its doors (two for a word
+ * gate; three for a Listen gate, one choice each) that swing open when the word is said, or get bumped open
+ * when it is not — and the SVG Toby running, happy or sad as the gates go. Obstacles are lifted
  * (engine.toCardMode), so the learner only speaks — the run is saved as mode "card": full `say` credit,
  * not ranked.
  *
  * It steps the engine from its own animation loop; per-frame changes go straight to SVG attributes
- * through refs (no React render per frame); React renders only when the biome or the moment changes.
+ * through refs (no React render per frame); React renders only when the place, the mood or the gate changes.
  * The drawing's height follows the screen's shape (a phone in portrait sees more sky and track).
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Toby from '../tobys-day/Toby'
-import { ItemArt } from '../tobys-day/items'
+import { ItemIcon } from '../tobys-day/items'
 import { hasPicture } from './engine/deck.js'
 import { BIOMES } from './engine/track.js'
 import { KidFigure, ShovqinFigure } from './art'
@@ -21,6 +22,7 @@ import { KidFigure, ShovqinFigure } from './art'
 const W = 400
 const D = 7                       // the camera's depth: z metres ahead → scale D / (D + z)
 const PICTURE_PT = new Set(['picture', 'choice', 'hear'])
+const ease = (t) => t * t * (3 - 2 * t)
 
 const LOOK = {
   metro: { sky: ['#17130f', '#3b3026'], ground: '#5f5a54', side: '#d8cdb8', line: '#c9c2b6', sleeper: '#3f352c' },
@@ -28,6 +30,17 @@ const LOOK = {
   xiyobon: { sky: ['#3b2a5e', '#ff9f6a'], ground: '#8c7c6a', side: '#6f9a4e', line: '#f1e2cc', sleeper: '#6f604f' },
   shahar: { sky: ['#03050d', '#1b2b5a'], ground: '#343947', side: '#2a2f3d', line: '#9aa3b2', sleeper: '#262a34' },
 }
+
+/* the gate in its own units (46 per metre at the front): posts at ±202, the doors 0 … −150 high */
+const POST = 202
+const LEAF = 189
+const DOOR_H = 150
+/* a word gate's two doors (hinged on the posts) or a Listen gate's three (hinged on their left edge) */
+const DOORS = {
+  2: [{ x0: -LEAF, w: LEAF, hinge: -LEAF }, { x0: 0, w: LEAF, hinge: LEAF }],
+  3: [0, 1, 2].map(i => ({ x0: -LEAF + i * (2 * LEAF / 3), w: 2 * LEAF / 3, hinge: -LEAF + i * (2 * LEAF / 3) })),
+}
+const doorsFor = (n) => DOORS[n === 3 ? 3 : 2]
 
 /* the view for a screen shape: height, horizon, pixels per metre, the runner's size */
 function viewFor(aspect) {
@@ -40,7 +53,6 @@ const project = (v, x, y, z) => {
   const k = D / (D + Math.max(-D * 0.9, z))
   return { x: W / 2 + x * v.PX * k, y: v.HZ + (v.H - v.HZ) * k - y * v.PX * k, k }
 }
-const pt = (v, x, y, z) => { const p = project(v, x, y, z); return `${p.x.toFixed(1)},${p.y.toFixed(1)}` }
 
 function Skyline({ biome, v }) {
   const hz = v.HZ
@@ -81,44 +93,29 @@ function Skyline({ biome, v }) {
   )
 }
 
-/* a Bekat platform on the right: marble top, saffron edge, a lapis canopy on columns, the sign */
-function Platform({ v }) {
-  const near = -1
-  const far = 42
+/* a picture on a cream tile, centred on 0,0 (an option on a door, or the word's panel) */
+function Tile({ pic, text, size }) {
   return (
     <g>
-      <polygon points={[pt(v, 4, 0, near), pt(v, 4, 0.9, near), pt(v, 4, 0.9, far), pt(v, 4, 0, far)].join(' ')} fill="#cfc2ad" />
-      <polygon points={[pt(v, 4, 0.9, near), pt(v, 4, 0.9, far), pt(v, 10, 0.9, far), pt(v, 10, 0.9, near)].join(' ')} fill="#F1EADF" />
-      <polygon points={[pt(v, 4, 0.92, near), pt(v, 4, 0.92, far), pt(v, 4.35, 0.92, far), pt(v, 4.35, 0.92, near)].join(' ')} fill="#F5B14C" />
-      {[3, 11, 19, 27, 35].map(z => {
-        const a = project(v, 7, 0.9, z)
-        const b = project(v, 7, 4.5, z)
-        return <line key={z} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#2E5AAC" strokeWidth={Math.max(1, 8 * a.k)} />
-      })}
-      <polygon points={[pt(v, 3.8, 4.5, near), pt(v, 3.8, 4.5, far), pt(v, 10, 4.5, far), pt(v, 10, 4.5, near)].join(' ')} fill="#2E5AAC" />
-      <polygon points={[pt(v, 3.8, 4.3, near), pt(v, 3.8, 4.5, near), pt(v, 3.8, 4.5, far), pt(v, 3.8, 4.3, far)].join(' ')} fill="#2BB3C0" />
-      {(() => {
-        const a = project(v, 4.6, 3.9, 5)
-        return (
-          <g transform={`translate(${a.x} ${a.y}) scale(${a.k})`}>
-            <rect x="-6" y="-2" width="150" height="44" rx="10" fill="#16224A" />
-            <circle cx="16" cy="20" r="13" fill="#F5B14C" />
-            <text x="16" y="26" textAnchor="middle" fontSize="18" fontWeight="900" fill="#16224A">B</text>
-            <text x="38" y="28" fontSize="22" fontWeight="800" fill="#F6EBD9">BEKAT</text>
-          </g>
-        )
-      })()}
+      <rect x={-size / 2} y={-size / 2} width={size} height={size} rx={size * 0.22} fill="#F6EBD9" />
+      {pic
+        ? <g transform={`translate(${-size * 0.4} ${-size * 0.4})`}><ItemIcon name={pic} size={size * 0.8} /></g>
+        : text ? <text y={size * 0.12} textAnchor="middle" fontSize={Math.min(30, (size * 1.6) / Math.max(3, text.length))} fontWeight="900" fill="#16224A">{text}</text> : null}
     </g>
   )
 }
 
-/* the speech-bubble balloon with the item's picture */
-function Bubble({ pic }) {
+/* one door leaf: carved wood with a turquoise frame; its tint shows a bump (rose) or a pass (green) */
+function Leaf({ d, option, setLeaf, setTint }) {
+  const cx = d.x0 + d.w / 2
   return (
-    <g>
-      <path d="M-2 26q-6 8-14 10 10-1 16-8" fill="#FFF8EC" />
-      <ellipse cx="0" cy="0" rx="40" ry="31" fill="#FFF8EC" stroke="#2BB3C0" strokeWidth="2.5" />
-      {pic ? <ItemArt name={pic} transform="scale(1.35)" /> : [-12, 0, 12].map(x => <circle key={x} cx={x} cy="0" r="4.5" fill="#2E5AAC" />)}
+    <g ref={setLeaf}>
+      <rect x={d.x0 + 3} y={-DOOR_H} width={d.w - 6} height={DOOR_H} rx="8" fill="#9A5B2E" stroke="#2BB3C0" strokeWidth="5" />
+      <rect x={d.x0 + 16} y={-DOOR_H + 14} width={d.w - 32} height={DOOR_H - 28} rx="6" fill="none" stroke="#F5B14C" strokeOpacity=".7" strokeWidth="3" />
+      {option
+        ? <g transform={`translate(${cx} ${-DOOR_H / 2})`}><Tile pic={option.pic} text={option.text} size={Math.min(84, d.w - 34)} /></g>
+        : <path d={`M${cx} ${-DOOR_H / 2 - 16}l6 10 12 2-9 8 2 12-11-6-11 6 2-12-9-8 12-2z`} fill="#F5B14C" opacity=".8" />}
+      <rect ref={setTint} x={d.x0 + 3} y={-DOOR_H} width={d.w - 6} height={DOOR_H} rx="8" fill="#F43F5E" style={{ opacity: 0 }} />
     </g>
   )
 }
@@ -127,10 +124,10 @@ export default function CardMode({ gameRef }) {
   const boxRef = useRef(null)
   const [v, setV] = useState(() => viewFor(typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 0.5))
   const vRef = useRef(v)
-  const [look, setLook] = useState({ biome: 'metro', mood: 'idle', pose: 'rest', walking: false, ride: false, pic: '', archPic: '', station: false, shovqin: false, runner: 'toby', outfit: '' })
+  const [look, setLook] = useState({ biome: 'metro', mood: 'idle', pose: 'rest', walking: false, shovqin: false, runner: 'toby', outfit: '', gate: null })
   const sleepersRef = useRef([])
   const archRef = useRef(null)
-  const archPicRef = useRef(null)
+  const doorRefs = useRef({ leaf: [], tint: [] })
   const runnerRef = useRef(null)
   const lastKey = useRef('')
 
@@ -173,42 +170,57 @@ export default function CardMode({ gameRef }) {
         el.setAttribute('y1', a.y.toFixed(1)); el.setAttribute('y2', a.y.toFixed(1))
         el.setAttribute('stroke-width', Math.max(0.6, 6 * a.k).toFixed(2))
       })
-      // the next arch
-      const gate = g.gates.find(q => !q.used && q.s - g.dist > -2 && q.s - g.dist < 90)
+      // the next gate (and the one Toby is going through, until he is past it)
+      const gate = g.gates.find(q => q.s - g.dist > -1.5 && q.s - g.dist < 90)
       if (archRef.current) {
         if (gate) {
           const z = gate.s - g.dist
           const c = project(V, 0, 0, z)
           archRef.current.setAttribute('transform', `translate(${c.x.toFixed(1)} ${c.y.toFixed(1)}) scale(${(c.k * V.PX / 46).toFixed(3)})`)
-          archRef.current.style.opacity = String(Math.min(1, (90 - z) / 20))
-          const it = gate.item
-          const show = it && hasPicture(it) && !g.listenMode && PICTURE_PT.has(it.pt)
-          if (archPicRef.current) archPicRef.current.style.display = show ? '' : 'none'
+          archRef.current.style.opacity = String(Math.min(1, (90 - z) / 20, (z + 1.5) / 1))
+          // the doors: open (said) before Toby, or bumped open as he runs through; a Listen gate opens his door
+          const R = doorRefs.current
+          const doors = doorsFor(gate.listen ? 3 : 2)
+          for (let i = 0; i < doors.length; i++) {
+            const d = doors[i]
+            const leaf = R.leaf[i]
+            if (!leaf) continue
+            const mine = !gate.listen || gate.lane === i
+            const k = gate.state !== 'wait' && mine ? ease(gate.open) : 0
+            leaf.setAttribute('transform', `translate(${d.hinge} 0) scale(${(1 - 0.86 * k).toFixed(3)} 1) translate(${-d.hinge} 0)`)
+            const tint = R.tint[i]
+            if (tint) tint.style.opacity = gate.state === 'bump' && mine ? (0.45 * (1 - k * 0.5)).toFixed(2) : '0'
+          }
         } else archRef.current.style.opacity = '0'
       }
-      // the runner: lane, lift on a ride
+      // the runner: his lane, a hop when he jumps
       if (runnerRef.current) {
         const base = project(V, p.x, 0, 1.5)
-        const lift = g.phase === 'ride' ? Math.min(1, p.y / 4.5) * V.H * 0.3 : Math.min(30, p.y * 22)
+        const lift = Math.min(30, p.y * 22)
         const s = V.S
         runnerRef.current.setAttribute('transform', `translate(${(base.x - 100 * s).toFixed(1)} ${(base.y - 236 * s - lift).toFixed(1)}) scale(${s})`)
       }
       // React only when the picture changes
       const biome = BIOMES[g.track.biomeAt(g.dist)] || 'metro'
-      const ride = g.phase === 'ride'
       const card = g.director?.cardState
-      const pic = ride && g.ride.pic && !g.ride.listen && (PICTURE_PT.has(g.ride.pt) || (card?.reveal && !card?.options)) ? g.ride.pic : ''
-      const sad = g.phase === 'crash' || g.phase === 'revive' || card?.mode === 'miss'
+      const sad = g.phase === 'crash' || g.phase === 'revive' || card?.mode === 'miss' || p.stumbleT > 0
       const happy = g.clock - p.cheerT < 1.2 || card?.mode === 'ok' || card?.mode === 'close'
-      const station = g.phase === 'station' || g.phase === 'brake'
       const running = g.status === 'running' && (g.phase === 'run' || g.phase === 'resume')
-      const mood = sad ? 'sad' : happy ? 'happy' : station ? 'listening' : 'idle'
-      const pose = ride ? 'cheer' : happy ? 'cheer' : 'rest'
-      const archPic = gate?.item?.picture && hasPicture(gate.item) ? gate.item.picture : ''
-      const key = `${biome}|${mood}|${pose}|${running}|${ride}|${pic}|${archPic}|${station}|${g.shovqin.on}`
+      const mood = sad ? 'sad' : happy ? 'happy' : card?.mode === 'open' || card?.mode === 'listen' ? 'listening' : 'idle'
+      const pose = happy ? 'cheer' : 'rest'
+      let gk = ''
+      let gl = null
+      if (gate) {
+        const it = gate.item
+        const panel = it && !gate.listen && hasPicture(it) && PICTURE_PT.has(it.pt) ? it.picture : ''
+        const opts = gate.listen && gate.options ? gate.options.map(o => ({ pic: o.picture && hasPicture(o) ? o.picture : '', text: o.text })) : null
+        gk = `${gate.s}|${panel}|${opts ? opts.map(o => o.pic || o.text).join(',') : ''}`
+        gl = { key: gk, panel, options: opts }
+      }
+      const key = `${biome}|${mood}|${pose}|${running}|${g.shovqin.on}|${gk}`
       if (key !== lastKey.current) {
         lastKey.current = key
-        setLook({ biome, mood, pose, walking: running, ride, pic, archPic, station, shovqin: g.shovqin.on, runner: g.runner || 'toby', outfit: g.outfit || '' })
+        setLook({ biome, mood, pose, walking: running, shovqin: g.shovqin.on, runner: g.runner || 'toby', outfit: g.outfit || '', gate: gl })
       }
     }
     raf = requestAnimationFrame(loop)
@@ -219,6 +231,8 @@ export default function CardMode({ gameRef }) {
   const acc = look.outfit && look.outfit !== 'doppi' ? look.outfit : null
   const rails = [-2.5, 0, 2.5].flatMap(x => [x - 0.72, x + 0.72])
   const ground = (x, z) => project(v, x, 0, z)
+  const gl = look.gate
+  const doors = doorsFor(gl?.options ? 3 : 2)
   return (
     <div ref={boxRef} className="absolute inset-0 overflow-hidden" aria-hidden="true" style={{ background: L.sky[1] }}>
       <svg viewBox={`0 0 ${W} ${v.H}`} preserveAspectRatio="xMidYMax slice" className="absolute inset-0 h-full w-full">
@@ -245,33 +259,32 @@ export default function CardMode({ gameRef }) {
         </g>
         <rect x="0" y={v.HZ} width={W} height="24" fill="url(#rn-card-fade)" />
 
-        {look.station && <Platform v={v} />}
-
-        {/* the So'z shari arch */}
+        {/* the word gate: the arch over the three lanes, its picture panel, its doors */}
         <g ref={archRef} style={{ opacity: 0 }}>
-          <path d="M-202 0V-138A202 202 0 0 1 202 -138V0" fill="none" stroke="#2E5AAC" strokeWidth="26" />
-          <path d="M-202 0V-138A202 202 0 0 1 202 -138V0" fill="none" stroke="#2BB3C0" strokeWidth="6" />
-          <g transform="translate(0 -359) scale(2.4)">
-            <ellipse rx="34" ry="26" fill="#F6EBD9" />
-            <path d="M-8 22l-8 14 16-11z" fill="#F6EBD9" />
-            <g ref={archPicRef}>{look.archPic ? <ItemArt name={look.archPic} transform="scale(1.2)" /> : null}</g>
+          <g key={gl?.key || 'none'}>
+            {doors.map((d, i) => (
+              <Leaf key={i} d={d} option={gl?.options?.[i] || null}
+                setLeaf={(el) => { doorRefs.current.leaf[i] = el }} setTint={(el) => { doorRefs.current.tint[i] = el }} />
+            ))}
           </g>
+          <path d={`M${-POST} 0V-138A${POST} ${POST} 0 0 1 ${POST} -138V0`} fill="none" stroke="#2E5AAC" strokeWidth="26" />
+          <path d={`M${-POST} 0V-138A${POST} ${POST} 0 0 1 ${POST} -138V0`} fill="none" stroke="#2BB3C0" strokeWidth="6" />
+          {gl?.panel && (
+            <g transform="translate(0 -250)">
+              <rect x="-62" y="-62" width="124" height="124" rx="26" fill="#16224A" />
+              <g transform="translate(0 0)"><Tile pic={gl.panel} size={104} /></g>
+            </g>
+          )}
         </g>
 
         {/* Shovqin behind the runner */}
         {look.shovqin && <g transform={`translate(${W / 2 - 70} ${v.H - 40}) scale(1.5)`}><ShovqinFigure /></g>}
 
-        {/* the runner (and his balloon on a ride) */}
+        {/* the runner */}
         <g ref={runnerRef}>
-          {look.ride && (
-            <g transform="translate(150 -96)">
-              <path d="M-24 52q8 40 -14 98" stroke="#9aa3b2" strokeWidth="2.4" fill="none" />
-              <g transform="scale(1.7)"><Bubble pic={look.pic} /></g>
-            </g>
-          )}
           {look.runner === 'lola' || look.runner === 'bek'
             ? <KidFigure who={look.runner} cheer={look.pose === 'cheer'} />
-            : <Toby mood={look.mood} pose={look.ride ? 'up' : look.pose} walking={look.walking} acc={acc} pokes={false} />}
+            : <Toby mood={look.mood} pose={look.pose} walking={look.walking} acc={acc} pokes={false} />}
         </g>
       </svg>
     </div>

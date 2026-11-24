@@ -125,6 +125,98 @@ export function creaseNormals(geo, creaseDeg = 40) {
   return geo
 }
 
+/*
+ * Opt-in (PartList.build({ ao })): ambient occlusion and a top light baked into the vertex colours.
+ * Per vertex, the product of
+ *   contact   other parts' boxes within `reach` m on the side the normal faces (and parts the vertex
+ *             is buried in) darken it — where a post meets a table, fruit sits in a basket, a bench
+ *             stands against a wall. Only parts no larger than `receive` m receive it (a big face has
+ *             only its corners to carry it), and a small part barely darkens a big one;
+ *   ground    darker toward y = 0 (within `ground` m): everything stands on the floor;
+ *   sky       up-facing 1, sideways 1 − sky / 2, down-facing 1 − sky.
+ * ranges: [[first vertex, end], …] per part (PartList passes them). Never below `floor`.
+ * O(vertices × parts): build once per model and cache it (cachedGeometry).
+ */
+export function bakeAO(geo, ranges, {
+  strength = 0.4, reach = 0.4, receive = 3, ground = 0.7, groundK = 0.22, sky = 0.12, floor = 0.5,
+} = {}) {
+  const P = geo.attributes.position.array
+  const N = geo.attributes.normal.array
+  const C = geo.attributes.color.array
+  const nb = ranges.length
+  const B = new Float32Array(nb * 6)
+  const R = new Float32Array(nb)        // how far a part reaches
+  const S = new Float32Array(nb)        // its size (the box diagonal)
+  for (let j = 0; j < nb; j++) {
+    const [a, b] = ranges[j]
+    let x0 = Infinity; let y0 = Infinity; let z0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; let z1 = -Infinity
+    for (let i = a; i < b; i++) {
+      const x = P[i * 3]; const y = P[i * 3 + 1]; const z = P[i * 3 + 2]
+      if (x < x0) x0 = x; if (x > x1) x1 = x
+      if (y < y0) y0 = y; if (y > y1) y1 = y
+      if (z < z0) z0 = z; if (z > z1) z1 = z
+    }
+    B.set([x0, y0, z0, x1, y1, z1], j * 6)
+    const d = [x1 - x0, y1 - y0, z1 - z0].sort((p, q) => p - q)
+    R[j] = Math.min(reach, Math.max(0.03, d[1] * 0.5))           // a thin post reaches a little, a slab more
+    S[j] = Math.hypot(d[0], d[1], d[2])
+  }
+  for (let j = 0; j < nb; j++) {
+    const [a, b] = ranges[j]
+    const contact = S[j] <= receive
+    for (let i = a; i < b; i++) {
+      const px = P[i * 3]; const py = P[i * 3 + 1]; const pz = P[i * 3 + 2]
+      const nx = N[i * 3]; const ny = N[i * 3 + 1]; const nz = N[i * 3 + 2]
+      let vis = 1
+      if (contact) {
+        for (let o = 0; o < nb; o++) {
+          if (o === j) continue
+          const k = o * 6
+          const r = R[o]
+          const cx = px < B[k] ? B[k] : px > B[k + 3] ? B[k + 3] : px
+          const cy = py < B[k + 1] ? B[k + 1] : py > B[k + 4] ? B[k + 4] : py
+          const cz = pz < B[k + 2] ? B[k + 2] : pz > B[k + 5] ? B[k + 5] : pz
+          let dx = cx - px; let dy = cy - py; let dz = cz - pz
+          const d2 = dx * dx + dy * dy + dz * dz
+          if (d2 >= r * r) continue
+          let f = 1
+          if (d2 < 1e-8) {
+            // on or in the box: toward its middle
+            dx = (B[k] + B[k + 3]) / 2 - px; dy = (B[k + 1] + B[k + 4]) / 2 - py; dz = (B[k + 2] + B[k + 5]) / 2 - pz
+          } else {
+            f = 1 - Math.sqrt(d2) / r
+            f *= f
+          }
+          const len = Math.hypot(dx, dy, dz) || 1
+          const facing = ((nx * dx + ny * dy + nz * dz) / len + 0.5) / 1.5       // behind the vertex: none
+          if (facing <= 0) continue
+          vis *= 1 - strength * f * Math.min(1, facing) * Math.min(1, S[o] / (S[j] || 1))
+        }
+      }
+      if (ground > 0) {
+        const g = 1 - Math.min(1, Math.max(0, py) / ground)
+        vis *= 1 - groundK * g * g * (ny < -0.5 ? 0.35 : 1)
+      }
+      vis *= 1 - sky * (0.5 - 0.5 * ny)
+      if (vis < floor) vis = floor
+      C[i * 3] *= vis; C[i * 3 + 1] *= vis; C[i * 3 + 2] *= vis
+    }
+  }
+  geo.attributes.color.needsUpdate = true
+  return geo
+}
+
+/*
+ * Opt-in: one geometry per key for the page's lifetime (a second scene reuses the first one's models,
+ * AO included). Geometries can be shared and disposed: three.js uploads them again when drawn next.
+ */
+const geometryCache = new Map()
+export function cachedGeometry(key, make) {
+  let g = geometryCache.get(key)
+  if (!g) { g = make(); geometryCache.set(key, g) }
+  return g
+}
+
 /* Collects parts and merges them into one geometry. */
 export class PartList {
   constructor() { this.parts = [] }
@@ -153,10 +245,17 @@ export class PartList {
 
   get empty() { return this.parts.length === 0 }
 
-  /* crease: smooth the normals of the whole thing (needed when raw triangles were added) */
-  build({ crease = null } = {}) {
+  /* crease: smooth the normals of the whole thing (needed when raw triangles were added)
+     ao: true | bakeAO options — bake ambient occlusion into the vertex colours (off by default) */
+  build({ crease = null, ao = null } = {}) {
     const geo = mergeBaked(this.parts)
     if (crease != null) creaseNormals(geo, crease)
+    if (ao) {
+      const ranges = []
+      let o = 0
+      for (const p of this.parts) { ranges.push([o, o + p.count]); o += p.count }
+      bakeAO(geo, ranges, ao === true ? {} : ao)
+    }
     geo.computeBoundingSphere()
     geo.computeBoundingBox()
     this.parts = []

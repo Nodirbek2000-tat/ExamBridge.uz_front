@@ -88,14 +88,11 @@ const SOUNDS = {
   crash: () => { hiss(0, 0.4, { vol: 0.6, freq: 420, q: 0.5 }); tone(110, 0, 0.35, { type: 'triangle', vol: 0.5, to: 60 }) },
   bump: () => { hiss(0, 0.12, { vol: 0.4, freq: 900, q: 0.7 }); tone(180, 0, 0.12, { type: 'triangle', vol: 0.3 }) },
   land: () => tone(160, 0, 0.1, { type: 'triangle', vol: 0.22 }),
-  lift: () => { tone(392, 0, 0.35, { vol: 0.2, to: 784 }); hiss(0, 0.35, { vol: 0.12, freq: 1500, to: 3000 }) },
   power: () => { [784, 988, 1175, 1568].forEach((f, i) => tone(f, i * 0.05, 0.14, { vol: 0.25 })) },
-  token: () => { [1047, 1319, 1568, 2093].forEach((f, i) => tone(f, i * 0.06, 0.2, { type: 'triangle', vol: 0.25 })) },
   puff: () => hiss(0, 0.45, { vol: 0.35, freq: 1800, to: 400, q: 0.6 }),
   shield: () => tone(700, 0, 0.4, { vol: 0.25, to: 1500 }),
   revive: () => { [392, 523, 659, 784].forEach((f, i) => tone(f, i * 0.08, 0.2, { vol: 0.3 })) },
   door: () => { tone(659, 0, 0.25, { vol: 0.25 }); tone(523, 0.22, 0.35, { vol: 0.25 }) },
-  brake: () => hiss(0, 0.5, { vol: 0.18, freq: 2800, q: 6, to: 1500 }),
   over: () => { tone(523, 0, 0.2); tone(415, 0.18, 0.2); tone(330, 0.36, 0.4) },
 }
 

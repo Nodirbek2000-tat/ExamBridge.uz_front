@@ -1,17 +1,20 @@
 /*
- * TOBY RUN — the prompt card of a So'z shari ride (RUNNER_PLAN §B3.3): the drawn picture (Toby's Day
- * ItemArt), the Uzbek instruction, the uz hint (A1), choices, live words, the mic level and the
- * countdown bar (written by the engine through a ref, no React render per frame). Also the shared
- * bits the Bekat panel and the revive card use: WordLine (karaoke colours) and MicRow.
+ * TOBY RUN — the word-gate card (RUNNER_PLAN §B3.3): the drawn picture (Toby's Day ItemArt) inside a ring that
+ * empties as the gate comes closer (endsAt: the engine clock when Toby gets there; the engine writes the ring
+ * through ringRef every frame — no React render per frame), the Uzbek instruction, the uz hint (A1), choices,
+ * live words and the mic. A Listen gate's card shows its three doors as tappable choices (a tap steers Toby).
+ * Also the shared bits the revive card uses: WordLine (karaoke colours), MicRow, Bar and Picture.
  */
 import { memo } from 'react'
 import { motion as Motion } from 'framer-motion'
-import { Check, Loader2, Mic, Volume2, X } from 'lucide-react'
+import { Check, DoorClosed, Loader2, Mic, Volume2, X } from 'lucide-react'
 import { ItemIcon } from '../tobys-day/items'
 import { hasPicture } from './engine/deck.js'
+import { PLAY_TEXT } from './content'
 
 const GLASS = 'border border-white/[0.08] bg-[#0B0B10]/80 backdrop-blur-xl'
 export const ACCENT = '#A98BFF'
+const LANES = ['Chap', 'O‘rta', 'O‘ng']
 
 const TONE = {
   ok: 'text-emerald-300',
@@ -42,6 +45,28 @@ export function Picture({ name, size = 76, className = '' }) {
   )
 }
 
+/*
+ * The ring around the picture: how much of the way to the gate is left. The engine sets the second circle's
+ * stroke-dashoffset (data-c = its length) and data-low (under 30 % left) through ringRef.
+ */
+export function GateRing({ ringRef, size = 84, stroke = 4, children }) {
+  const r = (size - stroke) / 2
+  const c = (2 * Math.PI * r).toFixed(2)
+  const mid = size / 2
+  return (
+    <span className="relative flex flex-shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+      <svg className="pointer-events-none absolute inset-0" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+        <g transform={`rotate(-90 ${mid} ${mid})`}>
+          <circle cx={mid} cy={mid} r={r} fill="none" stroke="#FFFFFF" strokeOpacity="0.12" strokeWidth={stroke} />
+          <circle ref={ringRef} data-c={c} data-low="0" cx={mid} cy={mid} r={r} fill="none" strokeWidth={stroke} strokeLinecap="round"
+            strokeDasharray={c} strokeDashoffset="0" className="stroke-[#A98BFF] transition-[stroke] duration-300 data-[low=1]:stroke-rose-400" />
+        </g>
+      </svg>
+      {children}
+    </span>
+  )
+}
+
 /* listening state + live words */
 export function MicRow({ listening, busy, interim, level = 0, serverMode, idleText = '' }) {
   return (
@@ -65,6 +90,7 @@ export function MicRow({ listening, busy, interim, level = 0, serverMode, idleTe
   )
 }
 
+/* the revive card's mic window (the engine writes its scaleX through barRef) */
 export function Bar({ barRef }) {
   return (
     <div className="h-1 overflow-hidden rounded-full bg-white/[0.08]">
@@ -79,24 +105,26 @@ function Verdict({ card }) {
     return (
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-black ${m === 'ok' ? 'bg-emerald-400/15 text-emerald-300' : 'bg-amber-300/15 text-amber-200'}`}>
-          <Check size={15} strokeWidth={3} /> {m === 'ok' ? (card.tries > 1 ? 'Endi to‘g‘ri!' : 'Zo‘r!') : 'Yaxshi!'}
+          <Check size={15} strokeWidth={3} /> {m === 'ok' ? 'Zo‘r!' : 'Yaxshi!'}
         </span>
-        {card.points != null && <span className="text-sm font-bold tabular-nums text-[#F5B14C]">+{card.points} ball · +{card.coins} tanga</span>}
+        {card.coins ? (
+          <span className="text-sm font-bold tabular-nums text-[#F5B14C]">{card.points != null ? `+${card.points} ball · ` : ''}+{card.coins} tanga</span>
+        ) : null}
       </div>
     )
   }
   if (m === 'miss') {
     return (
       <div className="mt-3 space-y-1.5">
-        <p className="flex items-center gap-1.5 text-[15px] font-semibold text-rose-200">
-          <X size={16} strokeWidth={3} /> {card.heard ? <>Toby eshitdi: <b className="font-black">«{card.heard}»</b></> : 'Hech narsa eshitilmadi'}
-        </p>
-        {card.tip && <p className="text-[13px] font-medium leading-snug text-white/60">{card.tip}</p>}
-        {!card.final && (
-          <p className="flex items-center gap-1.5 text-[13px] font-semibold text-white/55">
-            <Volume2 size={14} className="animate-pulse text-[#A98BFF]" /> Tinglang — keyin yana bir bor ayting
+        {!card.options && (
+          <p className="flex items-center gap-1.5 text-[15px] font-semibold text-rose-200">
+            <X size={16} strokeWidth={3} /> {card.heard ? <>Toby eshitdi: <b className="font-black">«{card.heard}»</b></> : 'Hech narsa eshitilmadi'}
           </p>
         )}
+        {card.tip && <p className="text-[13px] font-medium leading-snug text-white/60">{card.tip}</p>}
+        <p className="flex items-center gap-1.5 text-[13px] font-semibold text-white/55">
+          <Volume2 size={14} className="animate-pulse text-[#A98BFF]" /> Tinglang — so‘z yana chiqadi
+        </p>
       </div>
     )
   }
@@ -104,14 +132,18 @@ function Verdict({ card }) {
   return null
 }
 
-function PromptCard({ card, barRef, interim, listening, busy, serverMode, level, onChoice }) {
+function PromptCard({ card, endsAt = null, ringRef, interim, listening, busy, serverMode, level, onChoice }) {
   const pt = card.pt
   const mode = card.mode
-  const open = mode === 'open' || mode === 'retry'
+  const gate = endsAt != null
   // Listen mode: the word is heard and its picture chosen — the card must not show the answer
-  const pic = card.picture && !card.options && (pt === 'picture' || pt === 'choice' || pt === 'hear' || card.reveal)
-  const showWord = card.reveal || mode === 'retry'
+  const known = !!card.picture && !card.options && hasPicture({ picture: card.picture })
+  const picFirst = known && (pt === 'picture' || pt === 'choice' || pt === 'hear')       // on the card from the start
+  const pic = picFirst || (known && card.reveal)
+  const showWord = card.reveal
+  const done = mode === 'ok' || mode === 'close' || mode === 'miss' || mode === 'skip'
   const border = mode === 'ok' ? 'border-emerald-400/40' : mode === 'close' ? 'border-amber-300/40' : mode === 'miss' ? 'border-rose-400/40' : ''
+  const ring = (size, inner) => (gate ? <GateRing ringRef={ringRef} size={size}>{inner}</GateRing> : inner)
   return (
     <Motion.div
       initial={{ y: -14, opacity: 0, scale: 0.98 }} animate={{ y: 0, opacity: 1, scale: 1 }}
@@ -120,18 +152,22 @@ function PromptCard({ card, barRef, interim, listening, busy, serverMode, level,
       className={`pointer-events-auto relative mx-auto w-full max-w-[360px] overflow-hidden rounded-[26px] px-4 pb-3.5 pt-3.5 shadow-[0_22px_60px_-24px_rgba(0,0,0,0.85)] sm:max-w-[440px] lg:max-w-[520px] lg:rounded-[30px] lg:px-6 lg:pb-5 lg:pt-5 ${GLASS} ${border}`}>
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <span className="truncate text-[11px] font-bold uppercase tracking-[0.2em] lg:text-[13px]" style={{ color: ACCENT }}>
-          {mode === 'hold' ? 'Tekshirilmoqda' : mode === 'retry' ? 'Yana bir bor ayting' : card.instruction}
+          {mode === 'hold' ? 'Tekshirilmoqda' : card.instruction}
         </span>
-        {card.tries > 1 && mode !== 'ok' && <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[11px] font-bold text-white/70">2-urinish</span>}
       </div>
 
       {card.options && !card.reveal ? (
-        <p className="flex items-center gap-2 text-[17px] font-bold text-white/85 lg:text-xl">
-          <Volume2 size={20} className="animate-pulse text-[#A98BFF]" /> So‘zni tinglang — rasmini tanlang
-        </p>
+        <div className="flex items-center gap-3">
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-[17px] font-bold leading-snug text-white/85 lg:text-xl">
+            <Volume2 size={20} className="flex-shrink-0 animate-pulse text-[#A98BFF]" /> {PLAY_TEXT.listenPick}
+          </p>
+          {gate && ring(44, <DoorClosed size={18} className="text-white/60" aria-hidden="true" />)}
+        </div>
       ) : (
       <div className="flex items-center gap-3.5 lg:gap-5">
-        {pic && <Picture name={card.picture} size={72} className="lg:!h-[96px] lg:!w-[96px]" />}
+        {/* the ring sits where it was at the start (around the picture, or a door on the right) — it never jumps */}
+        {picFirst && ring(86, <Picture name={card.picture} size={gate ? 70 : 72} className="lg:!h-[80px] lg:!w-[80px]" />)}
+        {pic && !picFirst && <Picture name={card.picture} size={72} />}
         <div className="min-w-0 flex-1">
           {pt === 'uz' && !showWord && <p className="text-[30px] font-black leading-tight text-[#F6EBD9] lg:text-[40px]">{card.uz}</p>}
           {(pt === 'definition' || pt === 'opposite' || pt === 'synonym') && !showWord && (
@@ -150,14 +186,13 @@ function PromptCard({ card, barRef, interim, listening, busy, serverMode, level,
           {pt === 'picture' && !showWord && (
             <p className="text-[26px] font-black leading-tight text-white/25 lg:text-[34px]">? ? ?</p>
           )}
-          {showWord && pt !== 'choice' && <WordLine text={card.type === 'twister' || pt === 'fill' ? card.text : card.text} words={card.words} className="text-[30px] lg:text-[42px]" />}
+          {showWord && pt !== 'choice' && <WordLine text={card.text} words={card.words} className="text-[30px] lg:text-[42px]" />}
           {/* the Uzbek caption of what the model voice says (§B9.6) — once the word is on the card anyway */}
           {showWord && pt !== 'choice' && card.uz && !card.hint && <p className="mt-0.5 text-[15px] font-semibold text-white/50">{card.uz}</p>}
           {pt === 'choice' && !card.options && (
             <div className="flex flex-wrap gap-1.5">
               {(card.choices || []).map(c => {
                 const target = c === card.text
-                const done = mode === 'ok' || mode === 'close' || mode === 'miss'
                 return (
                   <span key={c} className={`rounded-full border px-3 py-1.5 text-[17px] font-black lg:text-[21px] ${done && target ? 'border-emerald-400/60 bg-emerald-400/15 text-emerald-200' : 'border-white/[0.1] bg-white/[0.05] text-white'}`}>{c}</span>
                 )
@@ -169,19 +204,19 @@ function PromptCard({ card, barRef, interim, listening, busy, serverMode, level,
             <p className="mt-1 flex items-center gap-1.5 text-[13px] font-semibold text-white/55"><Volume2 size={14} className="animate-pulse text-[#A98BFF]" /> Avval eshiting</p>
           )}
         </div>
+        {!picFirst && gate && !card.options && ring(52, <DoorClosed size={20} className="text-white/60" aria-hidden="true" />)}
       </div>
       )}
 
       {card.options && (
         <div className="mt-3 grid grid-cols-3 gap-2">
           {card.options.map((o, i) => {
-            const done = mode === 'ok' || mode === 'miss'
             const target = o.text === card.text
             return (
               <button key={o.text + i} type="button" onClick={() => onChoice?.(i)} disabled={done}
-                className={`flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl border p-2 text-center transition ${done && target ? 'border-emerald-400/60 bg-emerald-400/12' : done && card.picked === i ? 'border-rose-400/60 bg-rose-500/10' : 'border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.09]'}`}>
+                className={`flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-2xl border p-2 text-center transition active:scale-95 ${done && target ? 'border-emerald-400/60 bg-emerald-400/12' : done && card.picked === i ? 'border-rose-400/60 bg-rose-500/10' : 'border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.09]'}`}>
                 {o.picture ? <Picture name={o.picture} size={44} className="rounded-xl" /> : null}
-                <span className="text-[13px] font-black leading-tight text-white lg:text-[15px]">{done || !o.picture ? o.text : ['Chap', 'O‘rta', 'O‘ng'][i]}</span>
+                <span className="text-[13px] font-black leading-tight text-white lg:text-[15px]">{done || !o.picture ? o.text : LANES[i]}</span>
               </button>
             )
           })}
@@ -190,9 +225,8 @@ function PromptCard({ card, barRef, interim, listening, busy, serverMode, level,
 
       <Verdict card={card} />
 
-      {(open || mode === 'hold') && (
-        <div className="mt-3 space-y-2">
-          <Bar barRef={barRef} />
+      {(mode === 'open' || mode === 'hold') && (
+        <div className="mt-3">
           <MicRow listening={listening} busy={busy || mode === 'hold'} interim={interim} level={level} serverMode={serverMode} idleText="Ayting!" />
         </div>
       )}
