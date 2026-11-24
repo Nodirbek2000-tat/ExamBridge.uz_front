@@ -20,7 +20,7 @@ import Toby from './Toby'
 import { Dog } from './characters'
 import { ACTS } from './world-acts'
 import { PLACE_KEYS } from './world-places'
-import { DOG_S, LEFT_PAW, at, chosenOption } from './world-geo'
+import { AT0, DOG_S, LEFT_PAW, at, chosenOption } from './world-geo'
 import { Bathroom, Bedroom, Hall, Kitchen, Living } from './scene-home'
 import { Park, Shop } from './scene-town'
 import { BusInside, BusStop, Street } from './scene-street'
@@ -29,6 +29,10 @@ import { CookingRoom } from './scene-cooking'
 import { PartyRoom } from './scene-party'
 import { ClinicRoom } from './scene-clinic'
 import ActionFx from './scene-fx'
+import { PLATES, preloadPlates, usePlate } from './art/plates'
+
+// painted rooms load with the game, so the first room is ready when it is needed
+preloadPlates(Object.keys(PLATES))
 
 const PLACES = {
   bedroom: Bedroom, night: Bedroom, bathroom: Bathroom, kitchen: Kitchen, living: Living,
@@ -147,12 +151,14 @@ export default function Scene({ step, world, phase, speaker, talker = null, tick
   const Place = PLACES[place]
   const acting = phase === 'success' || phase === 'done'
   const chosen = acting ? chosenOption(step, world) : null
-  const sp = spotFor(place, world, step.action)
+  const plate = usePlate(place)        // the painted room, once its picture is ready
+  const sp = plate?.spot ? plate.spot(world, step.action) : spotFor(place, world, step.action)
+  const light = plate?.light ? plate.light(world, place === 'night') : undefined
   const t = tobyProps(step, world, phase, acting, tickle, bounce, place)
   // the party hat from the birthday zone replaces the wardrobe accessory for the rest of the party
   const wear = place === 'party' && (world.partyHat || (acting && step.action === 'partyhat')) ? 'party' : acc
   // ids per room: while two rooms cross-fade, each keeps its own gradients
-  const roomProps = { w: world, uid: `${uid}${place}`, acting, action: step.action, reduced, speaker, talker, night: place === 'night', sp, chosen, acc: wear }
+  const roomProps = { w: world, uid: `${uid}${place}`, acting, action: step.action, reduced, speaker, talker, night: place === 'night', sp, chosen, acc: wear, plate }
   const fx = FX_PLACES.has(place)
   const fxTalker = speaker === 'other' ? talker : null
 
@@ -168,9 +174,16 @@ export default function Scene({ step, world, phase, speaker, talker = null, tick
   const paw = at(sp, LEFT_PAW[0], LEFT_PAW[1])
   const collar = [dogX + 14 * DOG_S, 292 - 28 * DOG_S]
 
+  // the camera: a gentle push-in on Toby when a line is said right, a small shake when not
+  const camera = reduced ? { scale: 1, x: 0 }
+    : phase === 'success' ? { scale: 1.05, x: 0 }
+      : phase === 'fail' ? { scale: 1, x: [0, -3, 3, -2, 2, 0] } : { scale: 1, x: 0 }
+  const cameraMove = phase === 'fail' ? { duration: 0.4 } : { duration: 0.7, ease: [0.22, 1, 0.36, 1] }
+
   return (
     <svg viewBox="0 0 360 300" preserveAspectRatio="xMidYMax meet" className="absolute inset-0 h-full w-full" role="img"
       aria-label={`Toby — ${chosen?.say || step.say}`}>
+      <Motion.g style={{ ...AT0, originX: `${sp.x}px`, originY: `${sp.y - 60}px` }} initial={false} animate={camera} transition={cameraMove}>
       {/* no initial={false} here: framer keeps that flag for every motion element later
           mounted inside the first room, which would freeze its effects at their end state */}
       <AnimatePresence>
@@ -178,7 +191,7 @@ export default function Scene({ step, world, phase, speaker, talker = null, tick
           <Place layer="back" {...roomProps} />
         </Motion.g>
       </AnimatePresence>
-      {fx && <ActionFx layer="back" step={step} w={world} sp={sp} acting={acting} reduced={reduced} talker={fxTalker} />}
+      {fx && <ActionFx layer="back" step={step} w={world} sp={sp} acting={acting} reduced={reduced} talker={fxTalker} plate={plate} />}
 
       {dog && (
         <Motion.g initial={{ x: -60, y: 292, opacity: 0 }} animate={{ x: dogX, y: 292, opacity: 1 }}
@@ -191,7 +204,8 @@ export default function Scene({ step, world, phase, speaker, talker = null, tick
       )}
 
       <Motion.g style={{ transformBox: 'view-box', originX: '0px', originY: '0px' }} initial={false} animate={target} transition={move}>
-        <g transform="translate(-100 -236)" onClick={onPoke} style={{ cursor: onPoke ? 'pointer' : undefined }}>
+        <g transform="translate(-100 -236)" onClick={onPoke}
+          style={{ cursor: onPoke ? 'pointer' : undefined, filter: light, transition: 'filter 1.1s ease' }}>
           <Toby {...t} acc={wear} talking={speaker === 'toby'} reduced={reduced} />
         </g>
       </Motion.g>
@@ -206,7 +220,8 @@ export default function Scene({ step, world, phase, speaker, talker = null, tick
           <Place layer="front" {...roomProps} />
         </Motion.g>
       </AnimatePresence>
-      {fx && <ActionFx layer="front" step={step} w={world} sp={sp} acting={acting} reduced={reduced} talker={fxTalker} />}
+      {fx && <ActionFx layer="front" step={step} w={world} sp={sp} acting={acting} reduced={reduced} talker={fxTalker} plate={plate} />}
+      </Motion.g>
     </svg>
   )
 }

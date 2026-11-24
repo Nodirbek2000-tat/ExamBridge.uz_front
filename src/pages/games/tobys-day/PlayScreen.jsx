@@ -31,7 +31,7 @@ import {
 import Scene from './scenes'
 import { Portrait } from './characters'
 import { TobyAvatar } from './Toby'
-import { Bar, Coin, ConfettiBurst, Verdict } from './ui'
+import { Bar, CoinCounter, ConfettiBurst, Verdict } from './ui'
 import { PlayLine, TaskLabel } from './PlayLine'
 import { MicStatus, PlayMic, Waveform } from './PlayMic'
 
@@ -136,6 +136,7 @@ export default function PlayScreen({ zone, startXp = 0, onExit, onFinish, onStep
   const stepBest = useRef(0)
   const keysRef = useRef(null)
   const latest = useRef(null)       // the newest playPrompt (for the step-start timer)
+  const sceneBox = useRef(null)     // the scene: the HUD's coins fly out of its middle
 
   const step = steps[index]
   const type = stepType(step)
@@ -358,6 +359,22 @@ export default function PlayScreen({ zone, startXp = 0, onExit, onFinish, onStep
     setPhase('fail')
     showBurst(r.verdict === 'almost' ? 'almost' : 'wrong')
   }
+
+  // development only: P passes the line, F misses it — to check scenes and rewards without a microphone
+  const devKey = useRef(null)
+  useEffect(() => {
+    devKey.current = (key) => {
+      if (phase === 'success' || phase === 'done') return
+      if (key === 'p') succeed({ verdict: 'perfect', score: 1 }, step.choice?.[0] || null, { token: runRef.current })
+      if (key === 'f') fail({ verdict: 'wrong' })
+    }
+  })
+  useEffect(() => {
+    if (!import.meta.env.DEV) return undefined
+    const onKey = (e) => devKey.current?.(e.key.toLowerCase())
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   /* one judged try → pass or fail (called once per try: `attempt.landed` guards it) */
   const settle = (j, attempt, alternatives = []) => {
@@ -640,19 +657,9 @@ export default function PlayScreen({ zone, startXp = 0, onExit, onFinish, onStep
           <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[12px] font-bold tabular-nums text-white/80">Lv {lv.level}</span>
           <div className="w-20"><Bar pct={lv.pct} reduced={reduced} height="h-1" /></div>
         </div>
-        <div className="relative flex flex-shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#111118] px-3 py-1.5 text-[14px] font-bold tabular-nums lg:px-4 lg:py-2 lg:text-[16px]">
-          <Coin size={18} /> {hud.coins}
-          <AnimatePresence>
-            {gain && acting && (
-              // the coins fly up into the wallet and are gone (a pill parked below it sat on the panel's border)
-              <Motion.span key={gain.id} initial={{ opacity: 0, y: 18 }}
-                animate={reduced ? { opacity: [0, 1, 0], y: 6 } : { opacity: [0, 1, 1, 0], y: [18, 6, 6, -8] }}
-                transition={{ duration: 2.2, times: reduced ? [0, 0.5, 1] : [0, 0.12, 0.78, 1], ease: 'easeOut' }} exit={{ opacity: 0 }}
-                className="pointer-events-none absolute right-1 top-full whitespace-nowrap rounded-full bg-[#FFB020] px-2 py-0.5 text-[12px] font-extrabold text-[#1A1203] shadow-lg lg:text-[14px]">
-                +{gain.coins}
-              </Motion.span>
-            )}
-          </AnimatePresence>
+        <div className="relative flex flex-shrink-0 items-center gap-1.5 rounded-full border border-[#FFC95C]/20 bg-[#111118] py-1.5 pl-2 pr-3 text-[14px] font-bold tabular-nums shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] lg:py-2 lg:pl-2.5 lg:pr-4 lg:text-[16px]">
+          {/* a passed line: coins fly here from the scene, the total ticks as they land, «+N» rises into it */}
+          <CoinCounter value={hud.coins} gain={gain} live={acting} fromRef={sceneBox} reduced={reduced} />
         </div>
       </header>
 
@@ -662,7 +669,7 @@ export default function PlayScreen({ zone, startXp = 0, onExit, onFinish, onStep
 
         {/* Toby's scene */}
         <div className="relative flex min-h-0 items-center justify-center [grid-area:scene]">
-          <div className="relative h-full max-h-[min(100%,calc(100vw-16px))] w-full overflow-hidden rounded-[24px] bg-[#17171F] ring-1 ring-white/[0.08]
+          <div ref={sceneBox} className="relative h-full max-h-[min(100%,calc(100vw-16px))] w-full overflow-hidden rounded-[24px] bg-[#17171F] ring-1 ring-white/[0.08]
             lg:aspect-square lg:h-auto lg:max-h-full lg:rounded-[32px]">
             <SceneView step={step} world={world} phase={phase} speaker={speaker} talker={talker} tickle={tickle} bounce={bounce}
               onPoke={onPoke} reduced={reduced} acc={acc} />

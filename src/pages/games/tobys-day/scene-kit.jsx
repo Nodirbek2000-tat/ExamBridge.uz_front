@@ -30,6 +30,53 @@ export function Floor({ fill, y = FLOOR, lines, line = '#0002' }) {
   )
 }
 
+/* a painted room picture (art/plates.js) at `box`. Outside it — the bleed a wide or tall stage
+   shows — its own edge colours, so the picture never ends in a seam or an empty bar. */
+export function Plate({ box, edges: e, url, uid }) {
+  const right = box.x + box.w
+  return (
+    <g>
+      <defs>
+        <linearGradient id={`${uid}ceil`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor={e.ceilingTop} />
+          <stop offset="1" stopColor={e.ceiling} />
+        </linearGradient>
+      </defs>
+      <rect x={BX} y={BY} width={BW} height={box.y - BY + 1} fill={`url(#${uid}ceil)`} />
+      <rect x={BX} y={box.y} width={box.x - BX + 1} height={e.floorY - box.y} fill={e.left} />
+      <rect x={BX} y={e.floorY} width={box.x - BX + 1} height={BY + BH - e.floorY} fill={e.leftFloor} />
+      <rect x={right - 1} y={box.y} width={BX + BW - right + 1} height={e.floorY - box.y} fill={e.right} />
+      <rect x={right - 1} y={e.floorY} width={BX + BW - right + 1} height={BY + BH - e.floorY} fill={e.rightFloor} />
+      <image href={url} x={box.x} y={box.y} width={box.w} height={box.h} preserveAspectRatio="none" />
+    </g>
+  )
+}
+
+/* a painted cut-out (art/plates.js `sprites`), optionally tinted to a darker room and clipped
+   to a path in its own pixels (e.g. only the quilt, drawn again in front of Toby) */
+export function Sprite({ at: p, url, uid, tint = null, tintOpacity = 0, clip = null, dim = 0 }) {
+  const [w, h] = p.src
+  return (
+    <g transform={`translate(${p.x} ${p.y}) scale(${p.w / w})`}>
+      <defs>
+        <mask id={`${uid}m`} maskUnits="userSpaceOnUse" x="0" y="0" width={w} height={h} style={{ maskType: 'alpha' }}>
+          <image href={url} width={w} height={h} />
+        </mask>
+        {clip && <clipPath id={`${uid}c`}><path d={clip} /></clipPath>}
+      </defs>
+      <g clipPath={clip ? `url(#${uid}c)` : undefined}>
+        <image href={url} width={w} height={h} />
+        {tint && (
+          <Motion.rect width={w} height={h} fill={tint} mask={`url(#${uid}m)`} initial={false} animate={{ opacity: tintOpacity }}
+            transition={{ duration: 1.2 }} pointerEvents="none" />
+        )}
+        <Motion.rect width={w} height={h} fill="#1E1B4B" mask={`url(#${uid}m)`} initial={false} animate={{ opacity: dim }}
+          transition={{ duration: 1.2 }} pointerEvents="none" />
+      </g>
+    </g>
+  )
+}
+
 /* a full-size tint over everything (night, a dark room) */
 export function Dim({ opacity, color = '#1E1B4B', duration = 1.2 }) {
   return (

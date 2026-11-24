@@ -13,7 +13,7 @@ import { Buddy, Mum } from './characters'
 import { DOG_S, LEFT_PAW, at } from './world-geo'
 import { Pop, Puff, Sparkles, Steam } from './scene-kit'
 
-export default function ActionFx({ layer, step, w, sp, acting, reduced, talker = null }) {
+export default function ActionFx({ layer, step, w, sp, acting, reduced, talker = null, plate = null }) {
   const a = step.action
   if (layer === 'back') {
     if (a === 'stretch' && acting && !reduced) {
@@ -31,6 +31,15 @@ export default function ActionFx({ layer, step, w, sp, acting, reduced, talker =
             )
           })}
         </Motion.g>
+      )
+    }
+    if (a === 'curtains' && acting && plate?.at?.bird) {
+      // the painted room has its own sunlight: only a bird crossing the window
+      const [x1, y1, x2, y2] = plate.at.bird
+      return reduced ? null : (
+        <Motion.path d="M0 0q4-5 8 0q4-5 8 0" stroke="#3B3A4A" strokeWidth="2" fill="none" strokeLinecap="round"
+          initial={{ x: x1, y: y1, opacity: 0 }} animate={{ x: [x1, x2], y: [y1, (y1 + y2) / 2 - 10, y2], opacity: [0, 1, 1, 0] }}
+          transition={{ duration: 2.4, delay: 0.9 }} />
       )
     }
     if (a === 'curtains' && acting) {
@@ -286,9 +295,11 @@ export default function ActionFx({ layer, step, w, sp, acting, reduced, talker =
       }
       case 'sleep': {
         if (!acting || reduced) return null
+        // a shooting star across the window (the painted room has its own window)
+        const [[x1, y1], [x2, y2]] = plate?.at?.star || [[124, 52], [52, 84]]
         return (
-          <Motion.path d="M0 0l-26 10" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" initial={{ x: 124, y: 52, opacity: 0 }}
-            animate={{ x: [124, 52], y: [52, 84], opacity: [0, 1, 0] }} transition={{ duration: 1.1, delay: 1.2 }} />
+          <Motion.path d="M0 0l-26 10" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" initial={{ x: x1, y: y1, opacity: 0 }}
+            animate={{ x: [x1, x2], y: [y1, y2], opacity: [0, 1, 0] }} transition={{ duration: 1.1, delay: 1.2 }} />
         )
       }
       default:

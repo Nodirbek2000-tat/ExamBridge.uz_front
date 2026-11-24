@@ -14,10 +14,14 @@
  *                                                              (unknown → rest)
  * acc:   cap · crown · glasses · bow · scarf · headphones · party · null
  *
- * He is alive on his own: breathes, sways his head a little, blinks, twitches an
- * ear, looks around, swishes his tail, yawns and stretches after ~12 s of
- * standing idle, hops now and then. Soft shading: a fur gradient, a shade on the
- * head, glossy eyes and a soft contact shadow.
+ * He is alive on his own: breathes (a soft squash and stretch), sways his head a
+ * little, blinks, twitches an ear, looks around, swishes his tail, yawns and
+ * stretches after ~12 s of standing idle, hops now and then. He moves like a
+ * cartoon: hops squash before take-off and on landing, walking is a real stride
+ * (feet step, body rocks, arms swing), arms bend at the elbow, ears / tail / the
+ * fur tuft lag behind and settle, and he nods while talking.
+ * Shading matches warm sunlight from the upper left: lit fur on the left, a warm
+ * shade and a thin rim of bounce light on the right, a thin warm-brown outline.
  * Poking him (a click / tap on him) cycles giggle → surprised → love, and many
  * fast pokes make him dizzy — only while he is idle / laughing / confused / sad
  * (pokes={false} turns this off when the parent wants to choose the reaction).
@@ -30,44 +34,96 @@ import { ItemArt } from './items'
 const C = {
   fur: '#FFF6EA',
   furFlat: '#FFF9F1',      // lids drawn over the eyes (close to the gradient there)
-  line: '#D9BC9C',
+  line: '#C9A27E',         // thin warm-brown outline
   muzzle: '#FFFFFF',
   pink: '#FDA4AF',
+  earIn: '#FFB1BA',
+  pad: '#FFC6CE',          // soft pink pads (soles, a big paw)
+  pawPad: '#FFFBF5',       // the lighter pad on a hanging paw
   nose: '#F472B6',
+  noseDark: '#DE5A9E',
   ink: '#1F2937',
   mouth: '#9F1239',
   tongue: '#FB7185',
-  whisker: '#DCC3A8',
+  whisker: '#D8BC9C',
   brow: '#C9A27C',
   tear: '#7DD3FC',
+  rim: '#FFF3DC',          // warm bounce light along the shaded right edges
 }
 const OUTFITS = {
-  tshirt: { main: '#FF6B6B', dark: '#E0424F' },
-  pyjamas: { main: '#8EC5FF', dark: '#5E9BF2' },
+  tshirt: { main: '#FF6B6B', dark: '#E0424F', line: '#C2414A', rim: '#FFA79E', collar: '#FF8A85' },
+  pyjamas: { main: '#8EC5FF', dark: '#5E9BF2', line: '#4A82D6', rim: '#D6EAFF', collar: '#B4D7FF' },
 }
 const SPRING = { type: 'spring', stiffness: 170, damping: 16 }
+const HOLD_T = { duration: 0.3, ease: 'easeOut' }   // back to rest, no repeat
+const LW = 2.2                                       // outline width of arms, ears, feet, tail
+const ELBOW = 18                                     // shoulder → elbow along the arm
+
+// walking: one cycle = two steps (left foot lands at 0, right at 0.5)
+const STRIDE = 0.5
+const STEP_EASE = ['easeOut', 'easeIn', 'easeOut', 'easeIn']
+const WALK_T = { duration: STRIDE, repeat: Infinity, ease: STEP_EASE }
+// body per step: low and squashed on contact, high and stretched while passing, rocking over the stance foot
+const WALK_BODY = { y: [0, -4, 0, -4, 0], rotate: [0, -3, 0, 3, 0], scaleX: [1.02, 0.99, 1.02, 0.99, 1.02], scaleY: [0.97, 1.02, 0.97, 1.02, 0.97] }
+// feet: front = a bit lower and bigger, back = higher and smaller, lifted while passing;
+// the stance foot cancels the body bounce so it stays on the floor
+const FOOT_L = { y: [1.5, 2.85, -1, -1.85, 1.5], x: [0, 0, 0, 2, 0], scale: [1.05, 1, 0.95, 1, 1.05] }
+const FOOT_R = { y: [-1, -1.85, 1.5, 2.85, -1], x: [0, -2, 0, 0, 0], scale: [0.95, 1, 1.05, 1, 0.95] }
+// free arms swing like pendulums against the rock; the forearm follows a little, slightly bent
+const SWING = [0, -18, 0, 18, 0]
+const SWING_ELBOW = [0, -6, 0, 6, 0]
+const SWING_BEND = 10
+
+// a hop: anticipation squash → stretch in the air → landing squash → settle with an overshoot
+const HOP_T = { duration: 0.9, times: [0, 0.09, 0.22, 0.36, 0.5, 0.56, 0.62, 0.74, 0.86, 1],
+  ease: ['easeOut', 'easeOut', 'easeOut', 'easeIn', 'linear', 'easeOut', 'easeInOut', 'easeInOut', 'easeInOut'] }
+const HOP = {
+  y: [0, 0, -22, -34, -9, 0, 0, 0, 0, 0],
+  scaleX: [1, 1.12, 0.9, 0.97, 0.94, 1.04, 1.14, 0.96, 1.02, 1],
+  scaleY: [1, 0.86, 1.12, 1.03, 1.08, 0.97, 0.85, 1.05, 0.98, 1],
+  transition: HOP_T,
+}
+const SHADOW_HOP = { scale: [1, 1.05, 0.82, 0.68, 0.86, 1, 1.06, 0.98, 1, 1], opacity: [1, 1, 0.7, 0.55, 0.75, 1, 1, 1, 1, 1], transition: HOP_T }
+// follow-through on a hop (ears: + is outward / down for the right ear; tail and tuft: + droops)
+const EAR_HOP = [0, -4, 12, -2, -8, -6, 12, -5, 2, 0]
+const LAG_HOP = {
+  l: EAR_HOP.map(v => -v), r: EAR_HOP,
+  tail: [0, -5, 16, 0, -12, -8, 14, -6, 2, 0],
+  tuft: [0, -3, 9, -1, -6, -4, 8, -3, 1, 0],
+}
+// a damped wobble that reads like a soft spring settling
+const WOBBLE_T = { duration: 0.9, times: [0, 0.14, 0.42, 0.7, 1], ease: 'easeInOut' }
+const wobble = (k) => [0, k, -k * 0.45, k * 0.15, 0]
+const SQUISH = { scaleX: [1, 1.07, 0.97, 1], scaleY: [1, 0.93, 1.03, 1], transition: { duration: 0.4, ease: 'easeOut' } }
+const STOP_SETTLE = { scaleX: [1, 1.05, 0.98, 1], scaleY: [1, 0.95, 1.02, 1], transition: { duration: 0.45, ease: 'easeOut' } }
+
+// one loop of a sine (phase in quarter turns) as 9 keyframes, for smooth circles with 'linear'
+const sine = (amp, phase = 0) => Array.from({ length: 9 }, (_, i) => +(amp * Math.sin((i / 8 + phase / 4) * 2 * Math.PI)).toFixed(2))
 
 // [base angle, wiggle] per arm. A positive angle swings a hanging arm toward
 // the viewer's left. `once` poses play their wiggle a single time.
-// ll / rl: that arm reaches further (raised paws clear the big head) · paw (right):
+// le / re: elbow bend (the forearm's extra angle, default 0 = a straight arm) ·
+// lew / rew: elbow wiggle (same shape as lw / rw) · ease: the wiggle's easing
+// ll / rl: that forearm reaches further (raised paws clear the big head) · paw (right):
 // 'big' (palm to the viewer) | 'finger' · body: how the whole body moves · tilt: extra head tilt
+// Bent poses move the shoulder so the paw stays where the straight arm put it.
 const POSES = {
   rest: { l: 12, r: -12 },
   up: { l: 128, r: -128, lw: 10, rw: 10, dur: 1.1 },
-  wave: { l: 12, r: -138, rw: 16, dur: 0.55 },
-  mouth: { l: 12, r: 134, rw: 7, dur: 0.8 },
-  brush: { l: 12, r: 124, rw: 8, dur: 0.3 },
+  wave: { l: 12, r: -112, re: -44, rl: 5, rw: 4, rew: 22, dur: 0.55 },     // the forearm waves from the elbow
+  mouth: { l: 12, r: 126, re: 16, rw: 2.5, rew: 8, dur: 0.8 },             // eating / drinking: forearm lifts to the mouth
+  brush: { l: 12, r: 108, re: 20, rl: 1, rw: 2, rew: 8, dur: 0.3 },        // the forearm scrubs back and forth
   face: { l: -156, r: 156, lw: 5, rw: 5, dur: 0.42 },
   shrug: { l: 64, r: -64 },
   read: { l: -36, r: 36 },
   belly: { l: -30, r: 30, lw: 8, rw: 8, dur: 0.6 },
-  write: { l: -22, r: 30, rw: 5, dur: 0.3 },
-  board: { l: 14, r: -100, rw: 5, dur: 0.28 },   // writing on a board to his right (AI lessons)
-  throw: { l: 12, r: 12, rw: [0, -185, -70, 0], dur: 0.9, once: true },
+  write: { l: -22, r: 22, re: 16, rw: 1.5, rew: 6, dur: 0.3 },             // small scribbles from the elbow
+  board: { l: 14, r: -88, re: -24, rl: 1, rw: 1.5, rew: 6, dur: 0.28 },    // writing on a board to his right (AI lessons)
+  throw: { l: 12, r: 12, rw: [0, -185, -70, 0], rew: [0, 28, 6, 0], dur: 0.9, once: true },
   kick: { l: 52, r: -52 },
   ride: { l: -28, r: 28 },
   comb: { l: 12, r: -152, rw: 7, dur: 0.5 },
-  lick: { l: 12, r: 104, rw: 6, dur: 0.9 },
+  lick: { l: 12, r: 92, re: 24, rl: 1, rw: 2, rew: 6, dur: 0.9 },
   give: { l: 12, r: -72, rw: 6, dur: 0.7 },
   scrub: { l: -96, r: 100, lw: 8, rw: 12, dur: 0.4 },
   sit: { l: 36, r: -36, body: 'sit' },
@@ -79,7 +135,8 @@ const POSES = {
   shh: { l: 12, r: 134, rl: 12 },
   cheer: { l: 146, r: -146, lw: 12, rw: -12, dur: 0.42, body: 'bounce', ll: 18, rl: 18 },
   highfive: { l: 12, r: -122, rw: 4, dur: 0.7, rl: 10, paw: 'big' },
-  stir: { l: 12, r: 50, rw: 18, dur: 0.5 },
+  // stirring: shoulder and elbow a quarter turn apart, so the paw goes round in a circle
+  stir: { l: 12, r: 32, re: 38, rl: 1, rw: sine(9), rew: sine(14, 1), dur: 0.6, ease: 'linear' },
   think: { l: -40, r: 124, rl: 3, tilt: -7 },
   spin: { l: 78, r: -78, body: 'spin' },
   lie: { l: 24, r: -24, body: 'lie' },
@@ -128,52 +185,108 @@ const FIDGETS = [['yawn', 'up', 2600], ['hop', null, 900], ['happy', 'wave', 170
 const pivot = (x, y) => ({ transformBox: 'view-box', originX: `${x}px`, originY: `${y}px` })
 
 /* ── arms ─────────────────────────────────────────────────────────────── */
-function Arm({ side, angle, wiggle, dur, once, poseKey, cloth, sleeveLong, item, itemProps, reduced, furFill, len = 0, paw = null }) {
+const toKeys = (w) => (!w ? 0 : Array.isArray(w) ? w : [-w, w, -w])
+// two keyframe lists added up (same length), so a held item can undo both and stay upright
+const addKeys = (a, b) => (!a ? b : !b ? a : a.length === b.length ? a.map((v, i) => v + b[i]) : a)
+const negKeys = (k) => (Array.isArray(k) ? k.map(v => -v) : 0)
+
+/*
+ * An arm in two parts: the upper arm turns at the shoulder, the forearm turns at
+ * the elbow. Both ends of the joint are the same circle round the elbow, and the
+ * forearm is open at the top, so the bent arm keeps one clean outline.
+ */
+function Arm({ side, angle, wiggle, elbow = 0, ewiggle, dur, ease = 'easeInOut', once, swing, poseKey, cloth, o, sleeveLong, item, itemProps, reduced, furFill, limbFill, len = 0, paw = null }) {
   const sx = side === 'l' ? 64 : 136
   const sy = 172
+  const ey = sy + ELBOW
   const py = 208 + len
   let keys = 0
-  if (!reduced && wiggle) keys = Array.isArray(wiggle) ? wiggle : [-wiggle, wiggle, -wiggle]
-  const back = Array.isArray(keys) ? keys.map(v => -v) : 0
-  const t = once ? { duration: dur, ease: 'easeInOut' } : { duration: dur, repeat: Infinity, ease: 'easeInOut' }
+  let ekeys = 0
+  let t = HOLD_T
+  if (!reduced && (wiggle || ewiggle)) {
+    keys = toKeys(wiggle)
+    ekeys = toKeys(ewiggle)
+    t = once ? { duration: dur, ease } : { duration: dur, repeat: Infinity, ease }
+  } else if (swing) {
+    keys = SWING
+    ekeys = SWING_ELBOW
+    t = WALK_T
+  }
+  // a swinging arm relaxes into a small bend toward the body
+  const bend = elbow + (swing ? (side === 'l' ? -SWING_BEND : SWING_BEND) : 0)
+  // the elbow and the held item sit inside the group that remounts with each pose (key),
+  // so they start from the last pose's bend / angle and spring on from there (no snap,
+  // and a held item stays upright while the shoulder swings to the new pose)
+  const [was, setWas] = useState({ poseKey, angle, bend, from: [angle, bend] })
+  if (was.poseKey !== poseKey || was.angle !== angle || was.bend !== bend) {
+    setWas({ poseKey, angle, bend, from: was.poseKey !== poseKey ? [was.angle, was.bend] : was.from })
+  }
+  const [fromAngle, fromBend] = was.from
+  const back = negKeys(addKeys(keys, ekeys))
+  const tOf = (k) => (Array.isArray(k) ? t : HOLD_T)
   const big = paw === 'big'
+  const fill = sleeveLong ? o.main : limbFill
+  const edge = sleeveLong ? o.line : C.line
+  const held = HELD[item] || []
   return (
     <Motion.g style={pivot(sx, sy)} initial={false} animate={{ rotate: angle }} transition={SPRING}>
-      <Motion.g key={poseKey} style={pivot(sx, sy)} animate={{ rotate: keys }} transition={t}>
-        <rect x={sx - 8.5} y={sy - 8} width="17" height={44 + len} rx="8.5" fill={sleeveLong ? cloth : furFill} stroke={C.line} strokeWidth="2.5" />
-        {!sleeveLong && <rect x={sx - 9} y={sy - 9} width="18" height="20" rx="9" fill={cloth} />}
-        {item && POINTING.has(item) && <ItemArt name={item} transform={`translate(${sx} ${py + 2}) scale(1.3)`} {...itemProps} />}
-        {item && !POINTING.has(item) && (
-          <Motion.g style={pivot(sx, py)} initial={false} animate={{ rotate: -angle }} transition={SPRING}>
-            <Motion.g key={poseKey} style={pivot(sx, py)} animate={{ rotate: back }} transition={t}>
-              <ItemArt name={item} transform={`translate(${sx + (HELD[item]?.[2] || 0)} ${py + (HELD[item]?.[1] || 0)}) scale(${HELD[item]?.[0] || 1.2})`} {...itemProps} />
-            </Motion.g>
+      <Motion.g key={poseKey} style={pivot(sx, sy)} animate={{ rotate: keys }} transition={tOf(keys)}>
+        {/* upper arm: its round lower end is the elbow joint */}
+        <rect x={sx - 8.5} y={sy - 8.5} width="17" height={ELBOW + 17} rx="8.5" fill={fill} stroke={edge} strokeWidth={LW} />
+        {!sleeveLong && (
+          <>
+            <path d={`M${sx - 9.5} ${sy}a9.5 9.5 0 0 1 19 0v10.5q-9.5 3.2-19 0z`} fill={cloth} />
+            <path d={`M${sx - 8.4} ${sy + 8.3}q8.4 2.9 16.8 0`} stroke={o.dark} strokeWidth="1.5" strokeLinecap="round" fill="none" opacity="0.75" />
+          </>
+        )}
+        <Motion.g style={pivot(sx, ey)} initial={{ rotate: fromBend }} animate={{ rotate: bend }} transition={SPRING}>
+          <Motion.g key={poseKey} style={pivot(sx, ey)} animate={{ rotate: ekeys }} transition={tOf(ekeys)}>
+            {/* forearm */}
+            <rect x={sx - 8.5} y={ey} width="17" height={py - ey} fill={fill} />
+            <path d={`M${sx - 8.5} ${ey}V${py}M${sx + 8.5} ${ey}V${py}`} stroke={edge} strokeWidth={LW} />
+            {sleeveLong && <rect x={sx - 9} y={py - 13} width="18" height="5" rx="2.5" fill={o.dark} />}
+            {item && POINTING.has(item) && <ItemArt name={item} transform={`translate(${sx} ${py + 2}) scale(1.3)`} {...itemProps} />}
+            {item && !POINTING.has(item) && (
+              <Motion.g style={pivot(sx, py)} initial={{ rotate: -(fromAngle + fromBend) }} animate={{ rotate: -(angle + bend) }} transition={SPRING}>
+                <Motion.g key={poseKey} style={pivot(sx, py)} animate={{ rotate: back }} transition={tOf(back)}>
+                  <ItemArt name={item} transform={`translate(${sx + (held[2] || 0)} ${py + (held[1] || 0)}) scale(${held[0] || 1.2})`} {...itemProps} />
+                </Motion.g>
+              </Motion.g>
+            )}
+            {paw === 'finger' && <rect x={sx - 3.5} y={py + 3} width="7" height="15" rx="3.5" fill={furFill} stroke={C.line} strokeWidth="2" />}
+            <circle cx={sx} cy={py} r={big ? 16 : 10} fill={furFill} stroke={C.line} strokeWidth={LW} />
+            {big ? (
+              <g fill={C.pad}>
+                <ellipse cx={sx} cy={py - 3} rx="6.5" ry="5" />
+                <circle cx={sx - 8} cy={py + 5} r="2.6" />
+                <circle cx={sx - 2.8} cy={py + 9} r="2.6" />
+                <circle cx={sx + 2.8} cy={py + 9} r="2.6" />
+                <circle cx={sx + 8} cy={py + 5} r="2.6" />
+              </g>
+            ) : (
+              <>
+                {/* a lighter pad and two little toe lines */}
+                <ellipse cx={sx} cy={py + 3.4} rx="5.6" ry="3.8" fill={C.pawPad} />
+                <path d={`M${sx - 3} ${py + 6.4}v2.6M${sx + 3} ${py + 6.4}v2.6`} stroke={C.line} strokeWidth="1.3" strokeLinecap="round" />
+              </>
+            )}
           </Motion.g>
-        )}
-        {paw === 'finger' && <rect x={sx - 3.5} y={py + 3} width="7" height="15" rx="3.5" fill={furFill} stroke={C.line} strokeWidth="2" />}
-        <circle cx={sx} cy={py} r={big ? 16 : 10} fill={furFill} stroke={C.line} strokeWidth="2.5" />
-        {big && (
-          <g fill={C.pink}>
-            <ellipse cx={sx} cy={py - 3} rx="6.5" ry="5" />
-            <circle cx={sx - 8} cy={py + 5} r="2.6" />
-            <circle cx={sx - 2.8} cy={py + 9} r="2.6" />
-            <circle cx={sx + 2.8} cy={py + 9} r="2.6" />
-            <circle cx={sx + 8} cy={py + 5} r="2.6" />
-          </g>
-        )}
+        </Motion.g>
       </Motion.g>
     </Motion.g>
   )
 }
 
 /* ── face ─────────────────────────────────────────────────────────────── */
-/* a glossy eye: a deep iris gradient, a soft lower glow, two catch-lights */
+/* a glossy eye: a deep iris gradient, a warm glow of sunlight below, a big
+   catch-light with a tiny second sparkle beside it, and a small lower one */
 function Eye({ cx, look = [0, 0], scale = 1, iris = C.ink }) {
   return (
     <g transform={`translate(${cx + look[0]} ${94 + look[1]}) scale(${scale})`}>
       <ellipse rx="13" ry="16" fill={iris} />
-      <ellipse cx="0" cy="6" rx="8.5" ry="6.5" fill="#6D5BD0" opacity="0.45" />
+      <ellipse cx="0" cy="6.5" rx="8.5" ry="6.5" fill="#C9925E" opacity="0.42" />
       <circle cx="-4.5" cy="-6" r="5.2" fill="#fff" />
+      <circle cx="2.2" cy="-9.6" r="1.6" fill="#fff" opacity="0.95" />
       <circle cx="4.5" cy="5.5" r="2.2" fill="#fff" opacity="0.85" />
       <ellipse cx="0" cy="-13.2" rx="7" ry="1.6" fill="#fff" opacity="0.12" />
     </g>
@@ -281,13 +394,14 @@ function Mouth({ kind, talking, reduced }) {
         animate={reduced ? { ry: 6 } : { ry: [3, 9, 4.5, 8, 3] }} transition={{ duration: 0.7, repeat: Infinity }} />
     )
   }
-  const line = (d) => <path d={d} stroke={C.mouth} strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+  const line = (d) => <path d={d} stroke={C.mouth} strokeWidth="3.7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
   switch (kind) {
     case 'open':
+      // a soft D: a gently smiling top lip, round cheeks, the tongue resting at the bottom
       return (
         <>
-          <path d="M84 130Q100 160 116 130Z" fill={C.mouth} />
-          <path d="M91 146Q100 139 109 146Q100 153 91 146Z" fill={C.tongue} />
+          <path d="M84.5 131Q100 135 115.5 131Q114 146 100 146.5Q86 146 84.5 131Z" fill={C.mouth} />
+          <path d="M91 142Q100 136.5 109 142Q106 146.4 100 146.5Q94 146.4 91 142Z" fill={C.tongue} />
         </>
       )
     case 'o': return <ellipse cx="100" cy="138" rx="6" ry="7" fill={C.mouth} />
@@ -354,7 +468,7 @@ function Mouth({ kind, talking, reduced }) {
   }
 }
 
-function Cheeks({ kind, reduced }) {
+function Cheeks({ kind, reduced, soft }) {
   if (kind === 'red') {
     return (
       <Motion.g style={pivot(100, 121)} animate={reduced ? undefined : { scale: [1, 1.08, 1] }} transition={{ duration: 0.5, repeat: Infinity }}>
@@ -374,16 +488,19 @@ function Cheeks({ kind, reduced }) {
   if (kind === 'blush') {
     return (
       <g>
-        <ellipse cx="49" cy="120" rx="14" ry="9" fill="#FB7185" opacity="0.55" />
-        <ellipse cx="151" cy="120" rx="14" ry="9" fill="#FB7185" opacity="0.55" />
+        <ellipse cx="49" cy="120" rx="18" ry="12" fill={soft} />
+        <ellipse cx="151" cy="120" rx="18" ry="12" fill={soft} />
+        <ellipse cx="49" cy="120" rx="12" ry="7.5" fill="#FB7185" opacity="0.35" />
+        <ellipse cx="151" cy="120" rx="12" ry="7.5" fill="#FB7185" opacity="0.35" />
         <path d="M42 124l4-7M49 125l4-7M56 124l4-7M140 124l4-7M147 125l4-7M154 124l4-7" stroke="#F43F5E" strokeWidth="2" strokeLinecap="round" opacity="0.6" />
       </g>
     )
   }
+  // a soft blush that fades out at the edges
   return (
     <>
-      <ellipse cx="50" cy="121" rx="11" ry="7" fill={C.pink} opacity="0.65" />
-      <ellipse cx="150" cy="121" rx="11" ry="7" fill={C.pink} opacity="0.65" />
+      <ellipse cx="50" cy="121" rx="15" ry="10" fill={soft} />
+      <ellipse cx="150" cy="121" rx="15" ry="10" fill={soft} />
     </>
   )
 }
@@ -602,10 +719,17 @@ function Scarf() {
 
 /* ── bits of the body ─────────────────────────────────────────────────── */
 function Hair({ kind, fill }) {
-  const d = kind === 'messy'
-    ? 'M84 42C76 26 84 14 94 22C92 8 108 2 110 18C116 8 130 12 122 28C116 36 98 38 84 42Z'
-    : 'M90 40C88 26 98 16 112 18C124 20 126 30 119 35C113 28 102 28 99 39Z'
-  return <path d={d} fill={fill} stroke={C.line} strokeWidth="2.5" strokeLinejoin="round" />
+  if (kind === 'messy') {
+    return <path d="M84 42C76 26 84 14 94 22C92 8 108 2 110 18C116 8 130 12 122 28C116 36 98 38 84 42Z" fill={fill} stroke={C.line} strokeWidth={LW} strokeLinejoin="round" />
+  }
+  // the fur tuft: his curl, a small wisp behind it and a sunlit edge
+  return (
+    <g>
+      <path d="M93 39Q86 32 88.5 24Q92 31 98 34Z" fill={fill} stroke={C.line} strokeWidth="2" strokeLinejoin="round" />
+      <path d="M90 40C88 26 98 16 112 18C124 20 126 30 119 35C113 28 102 28 99 39Z" fill={fill} stroke={C.line} strokeWidth={LW} strokeLinejoin="round" />
+      <path d="M99.5 30Q104 22.5 112 22" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" fill="none" opacity="0.9" />
+    </g>
+  )
 }
 
 function NightCap() {
@@ -646,14 +770,24 @@ function SitFeet({ fur }) {
     <g>
       {[72, 128].map(x => (
         <g key={x}>
-          <ellipse cx={x} cy="236" rx="15" ry="13" fill={fur} stroke={C.line} strokeWidth="2.5" />
-          <ellipse cx={x} cy="239" rx="6" ry="4.5" fill={C.pink} />
-          <circle cx={x - 6} cy="231" r="2.3" fill={C.pink} />
-          <circle cx={x} cy="229" r="2.3" fill={C.pink} />
-          <circle cx={x + 6} cy="231" r="2.3" fill={C.pink} />
+          <ellipse cx={x} cy="236" rx="15" ry="13" fill={fur} stroke={C.line} strokeWidth={LW} />
+          <ellipse cx={x} cy="239" rx="6" ry="4.5" fill={C.pad} />
+          <circle cx={x - 6} cy="231" r="2.3" fill={C.pad} />
+          <circle cx={x} cy="229" r="2.3" fill={C.pad} />
+          <circle cx={x + 6} cy="231" r="2.3" fill={C.pad} />
         </g>
       ))}
     </g>
+  )
+}
+
+/* a standing foot with two little toe lines */
+function Foot({ x, fur }) {
+  return (
+    <>
+      <ellipse cx={x} cy="230" rx="16" ry="9" fill={fur} stroke={C.line} strokeWidth={LW} />
+      <path d={`M${x - 4.5} 234.4v3M${x + 4.5} 234.4v3`} stroke={C.line} strokeWidth="1.4" strokeLinecap="round" />
+    </>
   )
 }
 
@@ -668,6 +802,9 @@ function bodyMotion(mode, reduced) {
 }
 
 /* ── Toby ─────────────────────────────────────────────────────────────── */
+const STILL = { y: 0, rotate: 0, scaleX: 1, scaleY: 1 }
+const clamp = (v, k) => Math.max(-k, Math.min(k, v))
+
 export default function Toby({
   mood = 'idle', pose = 'rest', left = null, right = null, leftProps, rightProps,
   outfit = 'tshirt', hair = 'neat', cap = false, talking = false, walking = false, vehicle = null,
@@ -679,7 +816,9 @@ export default function Toby({
   const [fidget, setFidget] = useState(null)    // [mood, pose] he does on his own while idle
   const [hop, setHop] = useState(0)
   const pokes = useRef({ n: 0, times: [], timer: 0 })
-  const hopper = useAnimationControls()
+  const hopper = useAnimationControls()         // hop / squash, pivoted at his feet
+  const shadow = useAnimationControls()         // the contact shadow shrinks while he is in the air
+  const lag = useAnimationControls()            // follow-through of ears, tail and tuft (custom: l · r · tail · tuft)
   const spinner = useAnimationControls()
 
   const calm = mood === 'idle' && pose === 'rest' && !talking && !walking && !vehicle && !reduced
@@ -693,26 +832,68 @@ export default function Toby({
   const pj = outfit === 'pyjamas'
   const sit = p.body === 'sit'
   const lie = p.body === 'lie'
-  let bob = false
-  let bobT
+  const stride = walking && !vehicle && !reduced     // a real walk (on the bike he only pedals)
+  const pedal = walking && !!vehicle && !reduced
+
+  // whole-body rhythm, pivoted at the feet: walk steps, cheer bounce, dance bob, or slow breathing
+  const sleepy = moodKey === 'sleep' || moodKey === 'sleepy'
+  const breath = sleepy ? 3.6 : 2.8
+  let bob = STILL
+  let bobT = { duration: 0 }
   if (!reduced) {
-    if (walking) { bob = { y: [0, -6, 0] }; bobT = { duration: 0.36, repeat: Infinity } }
-    else if (p.body === 'bounce') { bob = { y: [0, -9, 0] }; bobT = { duration: 0.42, repeat: Infinity, ease: 'easeOut' } }
-    else if (p.body === 'sway') { bob = { y: [0, -5, 0] }; bobT = { duration: 0.46, repeat: Infinity, ease: 'easeInOut' } }
-    else { bob = { y: [0, -2.5, 0] }; bobT = { duration: 2.6, repeat: Infinity, ease: 'easeInOut' } }
+    if (stride) { bob = WALK_BODY; bobT = WALK_T }
+    else if (pedal) { bob = { ...STILL, y: [0, -3, 0] }; bobT = { duration: 0.36, repeat: Infinity, rotate: HOLD_T, scaleX: HOLD_T, scaleY: HOLD_T } }
+    else if (p.body === 'bounce') {
+      // squashed at the bottom, stretched at the top
+      bob = { ...STILL, y: [0, -9, 0], scaleX: [1.04, 0.97, 1.04], scaleY: [0.95, 1.04, 0.95] }
+      bobT = { duration: 0.42, repeat: Infinity, ease: ['easeOut', 'easeIn'], rotate: HOLD_T }
+    } else if (p.body === 'sway') { bob = { ...STILL, y: [0, -5, 0] }; bobT = { duration: 0.46, repeat: Infinity, ease: 'easeInOut', rotate: HOLD_T, scaleX: HOLD_T, scaleY: HOLD_T } }
+    else if (!vehicle) {
+      // breathing: a gentle stretch up and in, feet stay on the floor (a little deeper when
+      // sleepy, so the keyframes change and the slower breath really starts)
+      bob = { ...STILL, scaleX: [1, 0.99, 1], scaleY: [1, sleepy ? 1.025 : 1.02, 1] }
+      bobT = { duration: breath, repeat: Infinity, ease: 'easeInOut', y: HOLD_T, rotate: HOLD_T }
+    } else bobT = HOLD_T
   }
   const [bodyAnim, bodyT] = bodyMotion(p.body, reduced)
   const lift = { y: sit ? 10 : 0 }
   const fast = moodKey === 'happy' || moodKey === 'love' || p.body === 'sway' || p.body === 'bounce'
   const sway = !reduced && (moodKey === 'idle' || moodKey === 'listening' || moodKey === 'sick') && !walking && !vehicle && p.body !== 'lie'
+  const nod = talking && !reduced
+  const tilt = (m.tilt || 0) + (p.tilt || 0)
   const hatsOff = cap                    // the night cap replaces any hat
   const shades = m.eyes === 'shades'
+  // a free hanging arm (no wiggle, close to rest) swings while he walks
+  const swingL = stride && !p.lw && !p.lew && Math.abs(p.l) <= 14
+  const swingR = stride && !p.rw && !p.rew && Math.abs(p.r) <= 14
 
   // a hop: from outside (jump counter) or on his own (idle)
   useEffect(() => {
     if (reduced || (!jump && !hop)) return
-    hopper.start({ y: [0, -30, 0, -12, 0], transition: { duration: 0.85, ease: 'easeOut' } })
-  }, [jump, hop, reduced, hopper])
+    hopper.start(HOP)
+    shadow.start(SHADOW_HOP)
+    lag.start((part) => ({ rotate: LAG_HOP[part], transition: HOP_T }))
+  }, [jump, hop, reduced, hopper, shadow, lag])
+
+  // the head turns to a new tilt → ears and tuft lag behind, then settle
+  const lastTilt = useRef(tilt)
+  useEffect(() => {
+    const d = tilt - lastTilt.current
+    lastTilt.current = tilt
+    if (reduced || !d) return
+    const k = clamp(-d * 0.9, 9)
+    lag.start((part) => (part === 'tail' ? {} : { rotate: wobble(k), transition: WOBBLE_T }))
+  }, [tilt, reduced, lag])
+
+  // he stops walking → a small settle squash, ears and tail flop forward and settle
+  const wasWalking = useRef(walking)
+  useEffect(() => {
+    const was = wasWalking.current
+    wasWalking.current = walking
+    if (!was || walking || reduced) return
+    hopper.start(STOP_SETTLE)
+    lag.start((part) => ({ rotate: wobble({ l: -7, r: 7, tail: 10, tuft: 5 }[part] || 0), transition: WOBBLE_T }))
+  }, [walking, reduced, hopper, lag])
 
   // spin: one whole-body flip each time the pose starts
   useEffect(() => {
@@ -754,21 +935,59 @@ export default function Toby({
     clearTimeout(s.timer)
     setPoke(next)
     s.timer = setTimeout(() => setPoke(null), ms)
+    // a little squish where he was poked; ears perk and the tail flicks
+    hopper.start(SQUISH)
+    lag.start((part) => ({ rotate: wobble({ l: 8, r: -8, tail: -12, tuft: -5 }[part] || 0), transition: WOBBLE_T }))
   }
+
+  // feet: a stride, pedalling on the bike, or standing still
+  const footT = stride ? WALK_T : pedal ? { duration: 0.36, repeat: Infinity, x: HOLD_T, scale: HOLD_T } : { duration: 0.25 }
+  const footL = stride ? FOOT_L : pedal ? { y: [0, -4, 0], x: 0, scale: 1 } : { y: 0, x: 0, scale: 1 }
+  const footR = stride ? FOOT_R : pedal ? { y: [-4, 0, -4], x: 0, scale: 1 } : { y: 0, x: 0, scale: 1 }
+
+  // ears: bounce a little with each step, perk up while listening, twitch now and then
+  const earL = reduced ? { rotate: 0 } : stride ? { rotate: [-3, 3, -3, 3, -3] } : moodKey === 'listening' ? { rotate: [0, -10, 0] } : { rotate: [0, 0, -11, 3, 0] }
+  const earR = reduced ? { rotate: 0 } : stride ? { rotate: [3, -3, 3, -3, 3] } : moodKey === 'listening' ? { rotate: [0, 10, 0] } : { rotate: [0, 0, 11, -3, 0] }
+  const earWalkT = { duration: STRIDE, repeat: Infinity, ease: 'easeInOut', delay: 0.05 }
+  const earLT = reduced ? HOLD_T : stride ? earWalkT : moodKey === 'listening' ? { duration: 0.8, repeat: Infinity } : { duration: 6.5, repeat: Infinity, times: [0, 0.86, 0.9, 0.95, 1] }
+  const earRT = reduced ? HOLD_T : stride ? earWalkT : moodKey === 'listening' ? { duration: 0.8, repeat: Infinity, delay: 0.2 } : { duration: 8.3, repeat: Infinity, times: [0, 0.8, 0.84, 0.9, 1], delay: 1.5 }
+  // tail: swishes behind the body's rock while walking (a beat late), else its happy / calm swish
+  const tailA = reduced ? { rotate: 0 } : stride ? { rotate: [0, -8, 0, 8, 0] } : { rotate: fast ? [-10, 14, -10] : [-4, 5, -4] }
+  const tailT = reduced ? HOLD_T : stride ? { ...WALK_T, delay: STRIDE * 0.15 } : { duration: fast ? 0.5 : 2.2, repeat: Infinity, ease: 'easeInOut' }
+  // head: a small nod while talking, a slow sway while he just stands there
+  const headA = nod ? { rotate: [0, 1.6, 0, -1.2, 0], y: [0, 2.2, 0, 1.2, 0] } : sway ? { rotate: [-1.8, 1.8, -1.8], y: 0 } : { rotate: 0, y: 0 }
+  const headT = nod ? { duration: 1.3, repeat: Infinity, ease: 'easeInOut' }
+    : sway ? { duration: 6.4, repeat: Infinity, ease: 'easeInOut', y: HOLD_T } : { duration: 0.5, ease: 'easeOut' }
+  const breathing = !reduced && !walking
+  const cloth = `url(#${uid}cloth)`
+  const armProps = { dur: p.dur, ease: p.ease, once: p.once, poseKey, cloth, o, sleeveLong: pj, reduced, furFill: fur, limbFill: `url(#${uid}limb)` }
 
   return (
     <g onClick={onPoke}>
       <defs>
+        {/* fur lit from the upper left, warming into shade on the far side */}
         <radialGradient id={`${uid}fur`} cx="0.36" cy="0.28" r="0.9">
           <stop offset="0" stopColor="#FFFFFF" />
-          <stop offset="0.45" stopColor={C.fur} />
-          <stop offset="0.85" stopColor="#F3E1CB" />
-          <stop offset="1" stopColor="#EBD3B7" />
+          <stop offset="0.42" stopColor={C.fur} />
+          <stop offset="0.82" stopColor="#F5DFC4" />
+          <stop offset="1" stopColor="#EBCBA5" />
         </radialGradient>
-        {/* soft shade on the lower right of the head: it reads as round, not flat */}
-        <radialGradient id={`${uid}shade`} cx="0.34" cy="0.26" r="0.95">
-          <stop offset="0.55" stopColor="#C49A6C" stopOpacity="0" />
-          <stop offset="1" stopColor="#C49A6C" stopOpacity="0.26" />
+        {/* warm shade on the lower right of the head: it reads as round, not flat */}
+        <radialGradient id={`${uid}shade`} cx="0.32" cy="0.24" r="0.98">
+          <stop offset="0.5" stopColor="#C98B55" stopOpacity="0" />
+          <stop offset="0.82" stopColor="#C98B55" stopOpacity="0.12" />
+          <stop offset="1" stopColor="#C07A42" stopOpacity="0.34" />
+        </radialGradient>
+        {/* arms: lit edge on the left, warm shade on the right */}
+        <linearGradient id={`${uid}limb`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#FFFFFF" />
+          <stop offset="0.45" stopColor={C.fur} />
+          <stop offset="1" stopColor="#EED5B8" />
+        </linearGradient>
+        <radialGradient id={`${uid}blush`}>
+          <stop offset="0" stopColor="#FF8FA1" stopOpacity="0.7" />
+          <stop offset="0.6" stopColor="#FF9AAB" stopOpacity="0.32" />
+          <stop offset="1" stopColor="#FFA4B3" stopOpacity="0" />
         </radialGradient>
         <radialGradient id={`${uid}iris`} cx="0.42" cy="0.36" r="0.75">
           <stop offset="0" stopColor="#3A3170" />
@@ -776,9 +995,9 @@ export default function Toby({
           <stop offset="1" stopColor="#111122" />
         </radialGradient>
         <radialGradient id={`${uid}ground`}>
-          <stop offset="0" stopColor="#000" stopOpacity="0.3" />
-          <stop offset="0.6" stopColor="#000" stopOpacity="0.14" />
-          <stop offset="1" stopColor="#000" stopOpacity="0" />
+          <stop offset="0" stopColor="#4A2C14" stopOpacity="0.32" />
+          <stop offset="0.6" stopColor="#4A2C14" stopOpacity="0.15" />
+          <stop offset="1" stopColor="#4A2C14" stopOpacity="0" />
         </radialGradient>
         <linearGradient id={`${uid}cloth`} x1="0" y1="0" x2="0.3" y2="1">
           <stop offset="0" stopColor={o.main} />
@@ -786,28 +1005,38 @@ export default function Toby({
         </linearGradient>
       </defs>
 
-      {/* a soft contact shadow stays on the ground */}
-      <ellipse cx="100" cy="238" rx={vehicle ? 86 : lie ? 94 : sit ? 66 : 60} ry="10" fill={`url(#${uid}ground)`} />
+      {/* a soft contact shadow stays on the ground (it shrinks while he is in the air) */}
+      <Motion.g style={pivot(100, 238)} initial={{ scale: 1, opacity: 1 }} animate={shadow}>
+        <ellipse cx="100" cy="238" rx={vehicle ? 86 : lie ? 94 : sit ? 66 : 60} ry="10" fill={`url(#${uid}ground)`} />
+      </Motion.g>
 
-      <Motion.g initial={{ y: 0 }} animate={hopper}>
-        <Motion.g animate={bob || undefined} transition={bobT}>
+      <Motion.g style={pivot(100, 236)} initial={{ y: 0, scaleX: 1, scaleY: 1 }} animate={hopper}>
+        {/* no initial={false} on the looping groups: it blocks a loop that is already set on
+            mount (only StrictMode's double mount in dev hides that), so he would stand frozen */}
+        <Motion.g style={pivot(100, 236)} animate={bob} transition={bobT}>
           {vehicle === 'bike' && <Bike moving={walking} reduced={reduced} />}
 
           <Motion.g style={pivot(100, 140)} initial={{ rotate: 0 }} animate={spinner}>
-            <Motion.g style={pivot(100, 230)} initial={false} animate={bodyAnim} transition={bodyT}>
+            <Motion.g style={pivot(100, 230)} initial={p.body === 'sway' || p.body === 'squeeze' ? undefined : false} animate={bodyAnim} transition={bodyT}>
               <Motion.g initial={false} animate={lift} transition={SPRING}>
-                {/* tail */}
-                <Motion.g style={pivot(134, 214)} animate={reduced ? undefined : { rotate: fast ? [-10, 14, -10] : [-4, 5, -4] }}
-                  transition={{ duration: fast ? 0.5 : 2.2, repeat: Infinity, ease: 'easeInOut' }}>
-                  <path d="M134 214C162 214 178 196 170 172" stroke={C.line} strokeWidth="15" strokeLinecap="round" fill="none" />
-                  <path d="M134 214C162 214 178 196 170 172" stroke={fur} strokeWidth="10" strokeLinecap="round" fill="none" />
+                {/* tail (lags behind hops and steps) */}
+                <Motion.g custom="tail" style={pivot(134, 214)} animate={lag}>
+                  <Motion.g style={pivot(134, 214)} animate={tailA} transition={tailT}>
+                    <path d="M134 214C162 214 178 196 170 172" stroke={C.line} strokeWidth="14.4" strokeLinecap="round" fill="none" />
+                    <path d="M134 214C162 214 178 196 170 172" stroke={fur} strokeWidth="10" strokeLinecap="round" fill="none" />
+                  </Motion.g>
                 </Motion.g>
 
                 {/* body / clothes */}
-                <Motion.g style={pivot(100, 234)} animate={reduced || walking ? undefined : { scaleY: [1, 1.025, 1] }}
-                  transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}>
-                  <ellipse cx="100" cy="196" rx="44" ry="38" fill={`url(#${uid}cloth)`} stroke={o.dark} strokeWidth="2.5" />
-                  <ellipse cx="84" cy="178" rx="17" ry="9" fill="#fff" opacity="0.16" transform="rotate(-24 84 178)" />
+                <Motion.g style={pivot(100, 234)} animate={breathing ? { scaleY: [1, sleepy ? 1.02 : 1.015, 1] } : { scaleY: 1 }}
+                  transition={breathing ? { duration: breath, repeat: Infinity, ease: 'easeInOut' } : HOLD_T}>
+                  <ellipse cx="100" cy="196" rx="44" ry="38" fill={cloth} />
+                  {/* the head's soft shadow under the chin, the shade side and a fold */}
+                  <ellipse cx="100" cy="166" rx="24" ry="7" fill={o.dark} opacity="0.5" />
+                  <path d="M122 163.1A44 38 0 0 1 107.6 233.4Q137 200 122 163.1Z" fill={o.dark} opacity="0.45" />
+                  <path d="M127 180Q119 193 123 207" stroke={o.dark} strokeWidth="2.2" strokeLinecap="round" fill="none" opacity="0.55" />
+                  <ellipse cx="84" cy="178" rx="17" ry="9" fill="#fff" opacity="0.2" transform="rotate(-24 84 178)" />
+                  <path d="M127 168.8A41.6 35.6 0 0 1 132 218.6" stroke={o.rim} strokeWidth="2" strokeLinecap="round" fill="none" opacity="0.8" />
                   {pj ? (
                     <g fill="#fff" opacity="0.75">
                       {[[78, 182], [118, 178], [96, 206], [72, 210], [126, 212], [104, 222], [86, 224]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="3.2" />)}
@@ -815,56 +1044,72 @@ export default function Toby({
                   ) : (
                     <path d="M100 186l3.8 7.7 8.5 1.2-6.2 6 1.5 8.4-7.6-4-7.6 4 1.5-8.4-6.2-6 8.5-1.2z" fill="#fff" opacity="0.95" />
                   )}
+                  {/* a neat crew collar just under the chin */}
+                  <path d="M80 163.4Q100 177 120 163.4" stroke={o.line} strokeWidth="5.4" strokeLinecap="round" fill="none" />
+                  <path d="M80 163.4Q100 177 120 163.4" stroke={o.collar} strokeWidth="3" strokeLinecap="round" fill="none" />
+                  <ellipse cx="100" cy="196" rx="44" ry="38" fill="none" stroke={o.line} strokeWidth={LW} />
                 </Motion.g>
               </Motion.g>
 
               {/* feet */}
               {sit ? <SitFeet fur={fur} /> : (
                 <>
-                  {/* steps move the feet with a translate, not the cy attribute (attribute keyframes
+                  {/* steps move the feet with transforms, not the cy attribute (attribute keyframes
                       can be written as cy="undefined" when a walk is interrupted) */}
-                  <Motion.ellipse cx="78" cy="230" rx="16" ry="9" fill={fur} stroke={C.line} strokeWidth="2.5" initial={false}
-                    animate={walking && !reduced ? { y: [0, -4, 0] } : { y: 0 }} transition={{ duration: 0.36, repeat: walking ? Infinity : 0 }} />
+                  <Motion.g style={pivot(78, 238)} animate={footL} transition={footT}>
+                    <Foot x={78} fur={fur} />
+                  </Motion.g>
                   <Motion.g key={`k${kick}`} style={pivot(122, 222)} initial={{ rotate: 0, x: 0 }}
                     animate={kick && !reduced ? { rotate: [0, -48, 0], x: [0, 6, 0] } : { rotate: 0 }} transition={{ duration: 0.6 }}>
-                    <Motion.ellipse cx="122" cy="230" rx="16" ry="9" fill={fur} stroke={C.line} strokeWidth="2.5" initial={false}
-                      animate={walking && !reduced ? { y: [-4, 0, -4] } : { y: 0 }} transition={{ duration: 0.36, repeat: walking ? Infinity : 0 }} />
+                    <Motion.g style={pivot(122, 238)} animate={footR} transition={footT}>
+                      <Foot x={122} fur={fur} />
+                    </Motion.g>
                   </Motion.g>
                 </>
               )}
 
               <Motion.g initial={false} animate={lift} transition={SPRING}>
                 {/* head */}
-                <Motion.g style={pivot(100, 160)} initial={false} animate={{ rotate: (m.tilt || 0) + (p.tilt || 0) }} transition={SPRING}>
-                 {/* a slow, gentle head sway while he just stands there */}
-                 <Motion.g style={pivot(100, 160)} initial={false} animate={sway ? { rotate: [-1.8, 1.8, -1.8] } : { rotate: 0 }}
-                   transition={sway ? { duration: 6.4, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.5, ease: 'easeOut' }}>
-                  {/* ears: perk up while listening, twitch now and then */}
-                  <Motion.g style={pivot(60, 56)}
-                    animate={reduced ? { rotate: 0 } : moodKey === 'listening' ? { rotate: [0, -10, 0] } : { rotate: [0, 0, -11, 3, 0] }}
-                    transition={moodKey === 'listening' ? { duration: 0.8, repeat: Infinity } : { duration: 6.5, repeat: Infinity, times: [0, 0.86, 0.9, 0.95, 1] }}>
-                    <path d="M34 72C28 42 32 16 46 9C60 12 76 26 88 42Z" fill={fur} stroke={C.line} strokeWidth="2.5" strokeLinejoin="round" />
-                    <path d="M45 56C42 40 45 26 51 22C59 26 67 33 74 42Z" fill={C.pink} />
+                <Motion.g style={pivot(100, 160)} initial={false} animate={{ rotate: tilt }} transition={SPRING}>
+                 {/* a small nod while talking, a slow gentle sway while he just stands there */}
+                 <Motion.g style={pivot(100, 160)} animate={headA} transition={headT}>
+                  {/* ears: lag behind hops and head turns, bounce with steps, perk up while listening */}
+                  <Motion.g custom="l" style={pivot(60, 56)} animate={lag}>
+                    <Motion.g style={pivot(60, 56)} animate={earL} transition={earLT}>
+                      <path d="M34 72C28 42 32 16 46 9C60 12 76 26 88 42Z" fill={fur} stroke={C.line} strokeWidth="2.4" strokeLinejoin="round" />
+                      <path d="M45 56C42 40 45 26 51 22C59 26 67 33 74 42Z" fill={C.earIn} />
+                      <path d="M50 49q3.5-5 8.5-6.5M49 41.5q3-4.4 6.8-5.4" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" fill="none" opacity="0.85" />
+                    </Motion.g>
                   </Motion.g>
-                  <Motion.g style={pivot(140, 56)}
-                    animate={reduced ? { rotate: 0 } : moodKey === 'listening' ? { rotate: [0, 10, 0] } : { rotate: [0, 0, 11, -3, 0] }}
-                    transition={moodKey === 'listening' ? { duration: 0.8, repeat: Infinity, delay: 0.2 } : { duration: 8.3, repeat: Infinity, times: [0, 0.8, 0.84, 0.9, 1], delay: 1.5 }}>
-                    <path d="M166 72C172 42 168 16 154 9C140 12 124 26 112 42Z" fill={fur} stroke={C.line} strokeWidth="2.5" strokeLinejoin="round" />
-                    <path d="M155 56C158 40 155 26 149 22C141 26 133 33 126 42Z" fill={C.pink} />
+                  <Motion.g custom="r" style={pivot(140, 56)} animate={lag}>
+                    <Motion.g style={pivot(140, 56)} animate={earR} transition={earRT}>
+                      <path d="M166 72C172 42 168 16 154 9C140 12 124 26 112 42Z" fill={fur} stroke={C.line} strokeWidth="2.4" strokeLinejoin="round" />
+                      <path d="M155 56C158 40 155 26 149 22C141 26 133 33 126 42Z" fill={C.earIn} />
+                      <path d="M150 49q-3.5-5-8.5-6.5M151 41.5q-3-4.4-6.8-5.4" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" fill="none" opacity="0.85" />
+                      <path d="M163.6 64C167.6 42 164.6 21 155 13.4" stroke={C.rim} strokeWidth="2" strokeLinecap="round" fill="none" opacity="0.85" />
+                    </Motion.g>
                   </Motion.g>
 
-                  <ellipse cx="100" cy="98" rx="72" ry="66" fill={fur} stroke={C.line} strokeWidth="3" />
-                  <ellipse cx="100" cy="98" rx="70.5" ry="64.5" fill={`url(#${uid}shade)`} />
-                  {cap ? <NightCap /> : <Hair kind={hair} fill={fur} />}
+                  <ellipse cx="100" cy="98" rx="72" ry="66" fill={fur} stroke={C.line} strokeWidth="2.6" />
+                  <ellipse cx="100" cy="98" rx="70.7" ry="64.7" fill={`url(#${uid}shade)`} />
+                  {/* a thin rim of warm bounce light along the shaded right edge */}
+                  <path d="M155.7 62.4A68 62 0 0 1 148.1 141.8" stroke={C.rim} strokeWidth="2.6" strokeLinecap="round" fill="none" opacity="0.85" />
+                  {cap ? <NightCap /> : (
+                    <Motion.g custom="tuft" style={pivot(104, 40)} animate={lag}>
+                      <Hair kind={hair} fill={fur} />
+                    </Motion.g>
+                  )}
 
                   {/* cheeks, muzzle, whiskers */}
-                  <Cheeks kind={m.cheeks} reduced={reduced} />
+                  <Cheeks kind={m.cheeks} reduced={reduced} soft={`url(#${uid}blush)`} />
                   <ellipse cx="100" cy="126" rx="30" ry="21" fill={C.muzzle} />
-                  <g stroke={C.whisker} strokeWidth="2" strokeLinecap="round">
+                  <g stroke={C.whisker} strokeWidth="1.8" strokeLinecap="round">
                     <path d="M66 120H44M66 127l-21 5M134 120h22M134 127l21 5" />
                   </g>
-                  <path d="M92 112Q100 106 108 112Q105 120 100 121Q95 120 92 112Z" fill={C.nose} />
-                  <ellipse cx="97" cy="111" rx="2.5" ry="1.4" fill="#fff" opacity="0.7" />
+                  {/* a soft rounded nose, a little darker underneath, with a shine */}
+                  <path d="M100 120.5C96.4 120.5 91.8 116.6 91.8 112.6C91.8 109.6 95.4 108 100 108S108.2 109.6 108.2 112.6C108.2 116.6 103.6 120.5 100 120.5Z" fill={C.nose} />
+                  <path d="M94.2 115.6Q100 120 105.8 115.6Q103.4 120.3 100 120.5Q96.6 120.3 94.2 115.6Z" fill={C.noseDark} opacity="0.6" />
+                  <ellipse cx="97" cy="111" rx="2.6" ry="1.4" fill="#fff" opacity="0.75" />
 
                   <Eyes kind={m.eyes} look={m.look} small={m.small} reduced={reduced} roam={moodKey === 'idle'} iris={`url(#${uid}iris)`} />
                   {BROWS[m.brows] && BROWS[m.brows].map((d, i) => (
@@ -888,10 +1133,10 @@ export default function Toby({
                 {acc === 'scarf' && <Scarf />}
 
                 {/* arms (in front of the head so paws can reach the mouth) */}
-                <Arm side="l" angle={p.l} wiggle={p.lw} dur={p.dur} once={p.once} poseKey={poseKey} cloth={`url(#${uid}cloth)`}
-                  sleeveLong={pj} item={left} itemProps={leftProps} reduced={reduced} furFill={fur} len={p.ll} />
-                <Arm side="r" angle={p.r} wiggle={p.rw} dur={p.dur} once={p.once} poseKey={poseKey} cloth={`url(#${uid}cloth)`}
-                  sleeveLong={pj} item={right} itemProps={rightProps} reduced={reduced} furFill={fur} len={p.rl} paw={p.paw} />
+                <Arm side="l" angle={p.l} wiggle={p.lw} elbow={p.le} ewiggle={p.lew} swing={swingL}
+                  item={left} itemProps={leftProps} len={p.ll} {...armProps} />
+                <Arm side="r" angle={p.r} wiggle={p.rw} elbow={p.re} ewiggle={p.rew} swing={swingR}
+                  item={right} itemProps={rightProps} len={p.rl} paw={p.paw} {...armProps} />
               </Motion.g>
             </Motion.g>
           </Motion.g>

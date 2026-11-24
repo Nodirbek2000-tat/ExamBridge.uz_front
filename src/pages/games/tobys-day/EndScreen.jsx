@@ -16,7 +16,7 @@ import { unclaimedCount } from './missions'
 import { TobyAvatar } from './Toby'
 import { AccIcon } from './Wardrobe'
 import { MissionIcon } from './DailyMissions'
-import { Bar, Coin, ConfettiRain, StarIcon } from './ui'
+import { Bar, Coin, CoinTally, ConfettiRain, StarIcon } from './ui'
 
 const PRAISE = [
   'Mashq qilishda davom eting — har safar yaxshiroq bo‘ladi!',
@@ -147,7 +147,8 @@ export default function EndScreen({ zoneIndex, run, before, after, saving, saved
               <span className="text-sm font-bold text-white/35 lg:text-xl">/{maxStars(zone)}</span>
             </Stat>
             <Stat label="Tangalar" delay={0.22} reduced={reduced}>
-              <Coin size={26} />+<CountUp to={run.coins} delay={0.5} reduced={reduced} />
+              {/* counts up next to a shining coin, then a short glow pulse */}
+              <CoinTally to={run.coins} delay={0.5} reduced={reduced} size={26} />
             </Stat>
             <Stat label="Aytilgan gaplar" delay={0.29} reduced={reduced}>
               {run.said}<span className="text-sm font-bold text-white/35 lg:text-xl">/{run.total}</span>

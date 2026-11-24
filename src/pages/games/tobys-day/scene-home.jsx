@@ -8,7 +8,8 @@ import { AnimatePresence, motion as Motion } from 'framer-motion'
 import { ItemArt } from './items'
 import { Mum } from './characters'
 import { AT0, BX, BW, SKY, at } from './world-geo'
-import { Bubbles, Dim, Drops, Floor, Grad, Pop, Rings, Sparkles, Steam, Twinkle, Wall } from './scene-kit'
+import { Bubbles, Dim, Drops, Floor, Grad, Plate, Pop, Rings, Sparkles, Sprite, Steam, Twinkle, Wall } from './scene-kit'
+import { artUrl } from './art/plates'
 
 /* ── bedroom ─────────────────────────────────────────────────────────── */
 // the blanket's outline per state (also the shape the room's dimness is clipped to)
@@ -19,41 +20,140 @@ const BLANKET = {
 }
 
 function Blanket({ made, inBed }) {
+  const c = { base: '#818CF8', cuff: '#fff', line: '#6366F1', dot: '#C7D2FE', star: '#E0E7FF' }
   if (inBed) {
     return (
       <g>
-        <path d={BLANKET.in} fill="#818CF8" />
-        <path d="M204 226q2-6 12-6h132q8 0 10 6" stroke="#fff" strokeWidth="9" strokeLinecap="round" fill="none" />
-        {[[226, 246], [262, 254], [300, 244], [336, 254]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="3.4" fill="#C7D2FE" />)}
+        <path d={BLANKET.in} fill={c.base} />
+        <path d="M204 226q2-6 12-6h132q8 0 10 6" stroke={c.cuff} strokeWidth="9" strokeLinecap="round" fill="none" />
+        {[[226, 246], [262, 254], [300, 244], [336, 254]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="3.4" fill={c.dot} />)}
       </g>
     )
   }
   if (made) {
     return (
       <g>
-        <path d={BLANKET.made} fill="#818CF8" />
-        <path d="M208 214q2-6 10-6h128q8 0 10 6" stroke="#fff" strokeWidth="8" strokeLinecap="round" fill="none" />
-        <path d="M206 236h152" stroke="#6366F1" strokeWidth="2" opacity="0.5" />
+        <path d={BLANKET.made} fill={c.base} />
+        <path d="M208 214q2-6 10-6h128q8 0 10 6" stroke={c.cuff} strokeWidth="8" strokeLinecap="round" fill="none" />
+        <path d="M206 236h152" stroke={c.line} strokeWidth="2" opacity="0.5" />
         {[[228, 226], [262, 248], [296, 226], [332, 248]].map(([x, y], i) => (
-          <path key={i} d={`M${x} ${y - 4}l1.2 2.8 2.8 1.2-2.8 1.2-1.2 2.8-1.2-2.8-2.8-1.2 2.8-1.2z`} fill="#E0E7FF" />
+          <path key={i} d={`M${x} ${y - 4}l1.2 2.8 2.8 1.2-2.8 1.2-1.2 2.8-1.2-2.8-2.8-1.2 2.8-1.2z`} fill={c.star} />
         ))}
       </g>
     )
   }
   return (
     <g>
-      <path d={BLANKET.messy} fill="#818CF8" />
-      <path d="M232 222q10 10 2 26M292 222q-8 12 4 26M322 216q8 12-2 30" stroke="#6366F1" strokeWidth="2.5" fill="none" opacity="0.55" strokeLinecap="round" />
-      {[[248, 240], [306, 246], [340, 236]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="3" fill="#C7D2FE" />)}
+      <path d={BLANKET.messy} fill={c.base} />
+      <path d="M232 222q10 10 2 26M292 222q-8 12 4 26M322 216q8 12-2 30" stroke={c.line} strokeWidth="2.5" fill="none" opacity="0.55" strokeLinecap="round" />
+      {[[248, 240], [306, 246], [340, 236]].map(([x, y], i) => <circle key={i} cx={x} cy={y} r="3" fill={c.dot} />)}
     </g>
   )
 }
 
-export function Bedroom({ layer, w, night, uid, acting, action, reduced }) {
+/* ── the painted bedroom (art/plates.js) ────────────────────────────────
+   The room is a picture with variants (curtains open, closed, night) that cross-fade as the
+   story changes it; the bed with its quilt is a painted cut-out in three states. Only the
+   ringing clock and the lamp's "click!" are still drawn. */
+const FADE = 1.1
+
+// the newest layer goes on top and fades in; the others vanish only once it is opaque
+function Stack({ items, current, reduced, children }) {
+  const order = [...items.filter(k => k !== current), current]
+  return order.map(k => (
+    <Motion.g key={k} initial={false} animate={{ opacity: k === current ? 1 : 0 }}
+      transition={reduced ? { duration: 0 } : k === current ? { duration: FADE } : { duration: 0, delay: FADE }}>
+      {children(k)}
+    </Motion.g>
+  ))
+}
+
+const bedOf = (w, made) => (w.inBed ? 'bed-in' : made ? 'bed-made' : 'bed-messy')
+
+function PaintedBedroomBack({ plate, w, uid, acting, action, reduced, variant, made, lampOn, dim }) {
+  const { at } = plate
+  const ringing = acting && action === 'wake'
+  const clicking = acting && action === 'lamp'
+  const [tint, tintOpacity] = plate.tint[variant] || [null, 0]
+  const dark = variant !== 'open'
+  return (
+    <g>
+      <Stack items={Object.keys(plate.variants)} current={variant} reduced={reduced}>
+        {(k) => <Plate box={plate.box} edges={plate.variants[k].edges} url={artUrl(plate.variants[k].file)} uid={`${uid}${k}`} />}
+      </Stack>
+      <Stack items={Object.keys(plate.sprites)} current={bedOf(w, made)} reduced={reduced}>
+        {(k) => (
+          <Sprite at={plate.sprites[k]} url={artUrl(k, 'sprites')} uid={`${uid}${k}`} tint={plate.tint.closed[0]}
+            tintOpacity={tint ? tintOpacity : 0} />
+        )}
+      </Stack>
+
+      {/* the lamp is switched off: its painted glow goes dark */}
+      {variant === 'night' && !lampOn && (
+        <Motion.circle cx={at.lamp[0]} cy={at.lamp[1]} r="34" fill={`url(#${uid}lampoff)`} initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+          transition={{ duration: reduced ? 0 : 0.4 }} />
+      )}
+      <defs>
+        <radialGradient id={`${uid}lampoff`}>
+          <stop offset="0.2" stopColor="#120E1E" stopOpacity="0.85" />
+          <stop offset="1" stopColor="#120E1E" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      {clicking && <Pop x={at.lamp[0]} y={at.lamp[1] - 26} text="click!" size={13} fill="#fff" stroke="#4338CA" reduced={reduced} delay={0.5} />}
+
+      {/* the alarm clock rings: a drawn clock wobbles over the painted one */}
+      {ringing && (
+        <g>
+          <g transform={`translate(${at.clock[0]} ${at.clock[1]}) scale(.62)`}>
+            <Motion.g style={{ originX: 0.5, originY: 1 }} animate={reduced ? { rotate: 0 } : { rotate: [-12, 12, -12] }}
+              transition={{ duration: 0.12, repeat: 14 }}>
+              <circle cx="-9" cy="-12" r="5.5" fill={dark ? '#6E5730' : '#B8892E'} />
+              <circle cx="9" cy="-12" r="5.5" fill={dark ? '#6E5730' : '#B8892E'} />
+              <circle cx="0" cy="0" r="13" fill={dark ? '#7E6A3E' : '#D4A646'} />
+              <circle cx="0" cy="0" r="10" fill={dark ? '#B9B2A2' : '#FFF8E7'} />
+              <path d="M0 0v-7M0 0l-3.5 6" stroke="#3B2A1A" strokeWidth="2" strokeLinecap="round" />
+            </Motion.g>
+          </g>
+          <Rings x={at.clock[0]} y={at.clock[1] - 4} r={16} reduced={reduced} />
+          <Pop x={at.clock[0] + 30} y={at.clock[1] - 26} text="RING!" size={16} rotate={10} reduced={reduced} />
+        </g>
+      )}
+      <Dim opacity={dim} />
+    </g>
+  )
+}
+
+function PaintedBedroomFront({ plate, w, uid, acting, action, reduced, variant, dim }) {
+  const { at } = plate
+  const making = acting && action === 'makebed'
+  const [tint, tintOpacity] = plate.tint[variant] || [null, 0]
+  return (
+    <g>
+      {/* in bed: the quilt is drawn again in front of Toby, so he lies under it */}
+      {w.inBed && (
+        <Sprite at={plate.sprites['bed-in']} url={artUrl('bed-in', 'sprites')} uid={`${uid}quilt`} clip={plate.quiltFront}
+          tint={plate.tint.closed[0]} tintOpacity={tint ? tintOpacity : 0} dim={dim} />
+      )}
+      {making && <Sparkles x={at.bedCenter[0]} y={at.bedCenter[1]} r={52} n={8} delay={0.5} reduced={reduced} />}
+      {making && <Twinkle x={at.bedCenter[0]} y={at.bedCenter[1] - 4} w={110} h={26} reduced={reduced} n={5} color="#fff" />}
+    </g>
+  )
+}
+
+export function Bedroom({ layer, w, night, uid, acting, action, reduced, plate }) {
   const open = night || w.curtains === 'open'
   const dim = night ? (w.asleep ? 0.55 : w.lampOff ? 0.42 : 0.08) : open ? 0 : 0.3
   const lampOn = night && !w.asleep && !w.lampOff
   const made = night || !!w.bedMade
+  if (plate) {
+    // the pictures are already lit for each moment; only lamp-off and sleep darken them more
+    const variant = night ? 'night' : open ? 'open' : 'closed'
+    const paintedDim = night ? (w.asleep ? 0.45 : w.lampOff ? 0.35 : 0) : 0
+    const shared = { plate, w, uid, acting, action, reduced, variant, dim: paintedDim }
+    return layer === 'front'
+      ? <PaintedBedroomFront {...shared} />
+      : <PaintedBedroomBack {...shared} made={made} lampOn={lampOn} />
+  }
   if (layer === 'front') {
     const making = acting && action === 'makebed'
     return (
