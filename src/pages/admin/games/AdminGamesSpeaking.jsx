@@ -1,8 +1,9 @@
-/* Admin → Games → Speaking: import texts from JSON, manage them (active, premium, order, edit, delete), see per-lesson stats. */
+/* Admin → Games → Speaking: import texts from JSON, manage them (active, premium, order, edit, delete), see per-lesson stats
+   and who reads best / most at every level. */
 import { useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion as Motion } from 'framer-motion'
-import { AlertCircle, Check, Copy, FileJson, FileText, Loader2, Mic, Pencil, Search, Trash2, Upload, X } from 'lucide-react'
+import { AlertCircle, Check, Copy, FileJson, FileText, Flame, Loader2, Mic, Pencil, Search, Star, Trash2, Trophy, Upload, X } from 'lucide-react'
 import api from '../../../api/client'
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
@@ -35,10 +36,12 @@ const RULES = [
   ['"is_active"', "ixtiyoriy — false bo‘lsa o‘quvchilarga ko‘rinmaydi."],
   ['Takrorlar', "bir xil title + level bor bo‘lsa — o‘tkazib yuboriladi (qayta import xavfsiz)."],
   ['Format', '[ {...}, {...} ] yoki {"lessons": [ ... ]}. Xato darslar yaratilmaydi, qolganlari yaratiladi.'],
-  ['Tekshiruv', "AI (Whisper) har bir so‘zni baholaydi: to‘g‘ri 90–100, noaniq 50–89, aytilmagan 0. Raqam (10 / ten), qisqartma (I'm), britancha yozuv (colour) to‘g‘ri hisoblanadi."],
+  ['Tekshiruv', "Azure har bir so‘z va tovushni 0–100 baholaydi: 80+ yashil, 60–79 sariq, 60 dan past qizil, aytilmagan — kulrang. Azure ishlamasa (masalan, oylik bepul limit tugasa) Whisper tekshiradi: so‘z tanildi / noaniq / aytilmagan."],
 ]
 
-const accTone = (v) => (v == null ? 'text-gray-400' : v >= 80 ? 'text-emerald-600' : v >= 50 ? 'text-amber-600' : 'text-red-600')
+const accTone = (v) => (v == null ? 'text-gray-400' : v >= 80 ? 'text-emerald-600' : v >= 60 ? 'text-amber-600' : 'text-red-600')
+const day = (v) => (v ? new Date(v).toLocaleDateString() : '—')
+const MEDAL = ['bg-amber-400 text-white', 'bg-slate-300 text-white', 'bg-orange-300 text-white']
 
 function Switch({ on, onChange, label, color = 'bg-violet-500', disabled }) {
   return (
@@ -51,7 +54,8 @@ function Switch({ on, onChange, label, color = 'bg-violet-500', disabled }) {
 
 function OrderInput({ value, onSave }) {
   const [v, setV] = useState(String(value))
-  useEffect(() => { setV(String(value)) }, [value])
+  const [shown, setShown] = useState(value)
+  if (shown !== value) { setShown(value); setV(String(value)) }   // the saved order changed: show it
   const save = () => {
     const n = parseInt(v, 10)
     if (Number.isNaN(n) || n < 0) { setV(String(value)); return }
@@ -254,6 +258,126 @@ function ImportTab({ onDone }) {
   )
 }
 
+function Engine({ engine }) {
+  return engine === 'azure'
+    ? <span title="Azure: har bir so‘z va tovush baholangan" className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[11px] font-bold text-sky-700">Azure</span>
+    : <span title="Whisper: faqat so‘z tanildi / tanilmadi" className="rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] font-bold text-gray-500">Whisper</span>
+}
+
+function LeaderTable({ title, sub, icon, rows, active, empty, right }) {
+  const Icon = icon
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-start justify-between gap-2 px-4 pb-2 pt-3">
+        <div className="min-w-0">
+          <p className="flex items-center gap-1.5 text-sm font-bold text-gray-800"><Icon size={15} className="text-violet-500" /> {title}</p>
+          <p className="text-xs text-gray-400">{sub}</p>
+        </div>
+        {right}
+      </div>
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[440px] text-sm">
+            <thead>
+              <tr className="bg-slate-50/70 text-left text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+                <th className="w-10 px-4 py-2">#</th>
+                <th className="px-2 py-2">O‘quvchi</th>
+                <th className="px-2 py-2 text-right">{active ? 'Urinish' : 'Ball'}</th>
+                <th className="px-2 py-2 text-right">{active ? 'Eng yaxshi' : 'Urinish'}</th>
+                <th className="px-4 py-2 text-right">Oxirgi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-50">
+              {rows.map(r => {
+                const score = <span className={`font-bold tabular-nums ${accTone(r.best_accuracy)}`}>{r.best_accuracy}%</span>
+                return (
+                  <tr key={r.user_id} className="text-gray-700">
+                    <td className="px-4 py-2">
+                      <span className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${MEDAL[r.rank - 1] || 'bg-slate-100 text-gray-500'}`}>{r.rank}</span>
+                    </td>
+                    <td className="max-w-[14rem] px-2 py-2">
+                      <p className="flex items-center gap-1.5 truncate font-semibold text-gray-900">
+                        <span className="truncate">{r.name}</span>
+                        {r.is_staff && <span className="flex-shrink-0 rounded bg-violet-50 px-1 text-[10px] font-bold text-violet-600">admin</span>}
+                      </p>
+                      <p className="truncate text-xs text-gray-400">{r.email || '—'}</p>
+                    </td>
+                    <td className="px-2 py-2 text-right">
+                      {active ? <b className="tabular-nums text-gray-900">{r.attempts}</b> : <span className="inline-flex items-center gap-1.5"><Engine engine={r.engine} />{score}</span>}
+                    </td>
+                    <td className="px-2 py-2 text-right">
+                      {active ? <span className="inline-flex items-center gap-1.5"><Engine engine={r.engine} />{score}</span> : <span className="tabular-nums">{r.attempts}</span>}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2 text-right text-xs text-gray-500" title={r.last_attempt ? new Date(r.last_attempt).toLocaleString() : ''}>{day(r.last_attempt)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="border-t border-slate-100 px-4 py-10 text-center text-sm text-gray-400">{empty}</p>
+      )}
+    </div>
+  )
+}
+
+function LeadersTab() {
+  const [picked, setPicked] = useState('')
+  const [span, setSpan] = useState('all')
+  const { data, isLoading, error } = useQuery({
+    queryKey: [...KEY, 'leaders'],
+    queryFn: () => api.get('/games/speaking/admin/leaders/').then(r => r.data),
+  })
+  if (isLoading) return <div className="flex justify-center py-12"><Loader2 className="animate-spin text-violet-500" /></div>
+  if (error) return <p className="rounded-xl bg-red-50 p-4 text-sm text-red-700">Reyting yuklanmadi.</p>
+  const levels = data?.levels || []
+  const level = picked || levels.find(l => l.attempts)?.level || LEVELS[0]
+  const info = levels.find(l => l.level === level) || {}
+  const board = data?.boards?.[level] || { best: [], active: [], active_30d: [] }
+  const days = data?.days || 30
+  const recent = span === '30d'
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 font-bold text-gray-900"><Trophy size={17} className="text-amber-500" /> Eng yaxshi o‘quvchilar</h3>
+          <p className="text-xs text-gray-400">Har bir daraja bo‘yicha top {data?.top || 10} — faqat tekshirilgan urinishlar, dars qaysi darajada bo‘lsa, o‘sha darajaga yoziladi.</p>
+        </div>
+        <p className="text-xs text-gray-500">
+          <b className="text-gray-800">{info.learners || 0}</b> o‘quvchi · <b className="text-gray-800">{info.attempts || 0}</b> urinish · {days} kunda <b className="text-gray-800">{info.attempts_30d || 0}</b>
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {levels.map(l => (
+          <button key={l.level} type="button" onClick={() => setPicked(l.level)}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${level === l.level ? 'bg-violet-600 text-white' : 'border border-slate-200 bg-white text-gray-600 hover:border-violet-300'}`}>
+            {l.level}
+            <span className={`rounded px-1 text-[10px] ${level === l.level ? 'bg-white/20' : l.learners ? 'bg-violet-50 text-violet-600' : 'bg-slate-100 text-gray-400'}`}>{l.learners}</span>
+          </button>
+        ))}
+      </div>
+      <div className="grid gap-4 xl:grid-cols-2">
+        <LeaderTable title="Eng yuqori ball" icon={Star} rows={board.best}
+          sub="O‘quvchining shu darajadagi eng yaxshi urinishi. Teng bo‘lsa — ko‘proq urinish qilgan, keyin bu ballga birinchi yetgan yuqorida."
+          empty="Bu darajada hali tekshirilgan urinish yo‘q." />
+        <LeaderTable title="Eng faol" icon={Flame} active rows={recent ? board.active_30d : board.active}
+          sub={recent ? `Oxirgi ${days} kundagi urinishlar soni (eng yaxshi ball ham shu kunlardan).` : 'Shu darajadagi barcha urinishlar soni.'}
+          empty={recent ? `Oxirgi ${days} kunda bu darajada urinish yo‘q.` : 'Bu darajada hali tekshirilgan urinish yo‘q.'}
+          right={(
+            <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5">
+              {[['all', 'Hammasi'], ['30d', `${days} kun`]].map(([k, label]) => (
+                <button key={k} type="button" onClick={() => setSpan(k)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${span === k ? 'bg-violet-600 text-white' : 'text-gray-500 hover:bg-violet-50 hover:text-violet-600'}`}>{label}</button>
+              ))}
+            </div>
+          )} />
+      </div>
+    </div>
+  )
+}
+
 export default function AdminGamesSpeaking() {
   const qc = useQueryClient()
   const [tab, setTab] = useState('list')
@@ -307,7 +431,7 @@ export default function AdminGamesSpeaking() {
           </div>
         </div>
         <div className="flex items-center gap-1 rounded-xl border border-violet-50 bg-white p-1 shadow-sm">
-          {[['list', "Ro‘yxat", FileText], ['import', 'Import JSON', FileJson]].map(([k, label, icon]) => { const Icon = icon; return (
+          {[['list', "Ro‘yxat", FileText], ['leaders', "Eng yaxshi o‘quvchilar", Trophy], ['import', 'Import JSON', FileJson]].map(([k, label, icon]) => { const Icon = icon; return (
             <button key={k} type="button" onClick={() => setTab(k)}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${tab === k ? 'bg-violet-600 text-white shadow-sm' : 'text-gray-500 hover:bg-violet-50 hover:text-violet-600'}`}>
               <Icon size={13} /> {label}
@@ -357,6 +481,7 @@ export default function AdminGamesSpeaking() {
           ))}
         </div>
       )}
+      {tab === 'leaders' && <LeadersTab />}
       {tab === 'import' && <ImportTab onDone={refresh} />}
 
       {editing && <EditModal item={editing} onClose={() => setEditing(null)} onSaved={refresh} />}

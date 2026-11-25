@@ -102,7 +102,7 @@ export default function LessonList({ level, onLevel, onOpen, onExit, onPremium }
         <ol className="mt-8 hidden space-y-3.5 border-t border-white/[0.06] pt-6 lg:block">
           {[
             ['Matnni o‘qing', 'Mikrofonni bosing va boshidan oxirigacha ovoz chiqarib o‘qing.'],
-            ['AI tekshiradi', 'Har bir so‘z: yashil — to‘g‘ri, sariq — noaniq, qizil — aytilmagan.'],
+            ['AI tekshiradi', 'Har bir so‘z va tovush: yashil — to‘g‘ri, sariq — noaniq, qizil — noto‘g‘ri, kulrang — aytilmagan.'],
             ['Mashq qiling', 'So‘zni bosing: o‘zingizni va to‘g‘ri talaffuzni eshiting, qayta ayting.'],
           ].map(([t, d], i) => (
             <li key={t} className="flex gap-3">

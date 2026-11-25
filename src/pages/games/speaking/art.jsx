@@ -45,7 +45,8 @@ export function MicArt({ size = 34, color = '#fff' }) {
   )
 }
 
-/* Equaliser that breathes while the AI checks the reading */
+/* Equaliser that breathes while the AI checks the reading (a transform only: it can run for a minute) */
+const BAR_ORIGIN = { transformBox: 'fill-box', transformOrigin: 'center' }
 export function ProcessingArt({ size = 132 }) {
   const reduce = useReducedMotion()
   const bars = [0.35, 0.6, 0.9, 0.55, 1, 0.7, 0.45, 0.8, 0.4]
@@ -59,9 +60,8 @@ export function ProcessingArt({ size = 132 }) {
         return reduce ? (
           <rect key={i} x={x} y={66 - full / 2} width="6" height={full} rx="3" fill={i % 3 === 1 ? V3 : V2} />
         ) : (
-          <Motion.rect key={i} x={x} width="6" rx="3" fill={i % 3 === 1 ? V3 : V2}
-            initial={{ height: full * 0.4, y: 66 - full * 0.2 }}
-            animate={{ height: [full * 0.4, full, full * 0.55, full * 0.85, full * 0.4], y: [66 - full * 0.2, 66 - full / 2, 66 - full * 0.275, 66 - full * 0.425, 66 - full * 0.2] }}
+          <Motion.rect key={i} x={x} y={66 - full / 2} width="6" height={full} rx="3" fill={i % 3 === 1 ? V3 : V2} style={BAR_ORIGIN}
+            initial={{ scaleY: 0.4 }} animate={{ scaleY: [0.4, 1, 0.55, 0.85, 0.4] }}
             transition={{ duration: 1.6, repeat: Infinity, delay: i * 0.09, ease: 'easeInOut' }} />
         )
       })}
@@ -69,7 +69,7 @@ export function ProcessingArt({ size = 132 }) {
   )
 }
 
-/* Tile glyphs: said right · needs fixing · skipped */
+/* Tile glyphs: said right · needs fixing · said wrong · not said */
 export function OkGlyph({ size = 22, color = '#34D399' }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
@@ -86,7 +86,15 @@ export function FixGlyph({ size = 22, color = '#FBBF24' }) {
     </svg>
   )
 }
-export function SkipGlyph({ size = 22, color = '#F87171' }) {
+export function BadGlyph({ size = 22, color = '#FB7185' }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" fill={color} opacity="0.18" />
+      <path d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" fill="none" stroke={color} strokeWidth="2.4" strokeLinecap="round" />
+    </svg>
+  )
+}
+export function SkipGlyph({ size = 22, color = '#9CA3AF' }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="10" fill={color} opacity="0.18" />
@@ -187,8 +195,8 @@ export function MiniWave({ color = V2, active = false }) {
   return (
     <svg width="54" height="22" viewBox="0 0 54 22" aria-hidden="true">
       {hs.map((h, i) => (active && !reduce ? (
-        <Motion.rect key={i} x={i * 7} width="4" rx="2" fill={color}
-          animate={{ height: [h * 0.5, h, h * 0.5], y: [11 - h / 4, 11 - h / 2, 11 - h / 4] }}
+        <Motion.rect key={i} x={i * 7} y={11 - h / 2} width="4" height={h} rx="2" fill={color} style={BAR_ORIGIN}
+          initial={{ scaleY: 0.5 }} animate={{ scaleY: [0.5, 1, 0.5] }}
           transition={{ duration: 0.8, repeat: Infinity, delay: i * 0.07 }} />
       ) : (
         <rect key={i} x={i * 7} y={11 - h / 2} width="4" height={h} rx="2" fill={color} opacity={0.85} />
