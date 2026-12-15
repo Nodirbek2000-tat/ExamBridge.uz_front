@@ -115,7 +115,7 @@ const NAV = [
       { to: '/admin-panel/games/word-battle', icon: Swords, label: 'Word Battle' },
     ],
   },
-  { to: '/admin-panel/testmakon-users', icon: ExternalLink, label: 'TestMakon Users', area: AREA.TESTMAKON },
+  { to: '/admin-panel/testmakon-users', icon: ExternalLink, label: 'TestMakon', area: AREA.TESTMAKON },
   { to: '/admin-panel/centers', icon: Building2, label: 'Learning Centers', area: AREA.CENTERS },
   { to: '/admin-panel/ai-structures', icon: Sparkles, label: 'AI Structures', area: AREA.AI },
   { to: '/admin-panel/ai-lessons', icon: GraduationCap, label: 'AI Lessons', area: AREA.AI },
